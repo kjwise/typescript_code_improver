@@ -9,7 +9,6 @@ Make-driven scaffolding for iterating over TypeScript/Node codebases and running
 - Recursively discovers matching files from target directories.
 - Excludes test files/directories by default so AI edits only touch production code.
 - Can list the exact test-file set that default mode skips.
-- Includes standardized process targets for intent headers and word-limit refactors.
 - Includes standardized process targets for intent headers, word-limit refactors, and coverage-increase loops.
 - Runs an AI CLI command template once per file.
 - Supports dry-run, concurrency, and fail-fast modes.
@@ -74,6 +73,14 @@ These are also exposed as environment variables for each child process:
 - `make increase-coverage`
 - `make increase-coverage-dry-run`
 - `make clean`
+
+## Effective enforcement model
+
+- Sensors: test results, coverage deltas, header validation, scope checks, and idempotence checks gate every accepted edit.
+- Bounded effectors: each attempt is constrained to a narrow target scope; off-target or non-improving edits are rolled back.
+- Deterministic acceptance: an edit is kept only when objective checks pass (for example, tests pass, coverage increases, scope is respected).
+- Recovery first: failed attempts restore baseline content and continue per configured retry/`FAIL_FAST` policy.
+- Optional deterministic commit boundaries: `AUTO_COMMIT_PER_FILE=1` commits each successful refactor step with stable commit messages.
 
 ## Variables for `make run`
 
@@ -217,6 +224,7 @@ Goal: improve production-file line coverage for selected targets by editing test
 Behavior:
 - Selects production files under `TARGETS` that are below `COVERAGE_TARGET_PCT`
 - Runs iterative per-file AI attempts (`COV_MAX_ATTEMPTS`)
+- Non-dry-run requires `ENFORCE_SCOPE=1` and an available git scope guard
 - Allows only test-file edits (`*.test.*`, `*.spec.*`, `test/**`, `tests/**`, `__tests__/**`, etc.)
 - Blocks and rolls back any non-test edit attempt
 - Runs `COVERAGE_CMD` after each attempt and reads `COVERAGE_SUMMARY_FILE`
