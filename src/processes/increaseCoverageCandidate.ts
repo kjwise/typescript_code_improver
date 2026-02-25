@@ -1,6 +1,6 @@
 /**
  * Intent: Orchestrate per-file coverage-improvement attempts for a single candidate.
- * Purpose: Runs an AI edit loop and accepts only test-scoped changes that raise file coverage toward target thresholds.
+ * Purpose: Runs an AI edit loop and accepts only test-scoped changes (plus configured coverage artifacts) that raise file coverage toward target thresholds.
  * Mappings: (`CoverageCandidate`, `IncreaseCoverageOptions`, `GitScopeGuard|null`) -> `Promise<boolean>` via `processCoverageCandidate`.
  * Mappings: Uses `runAgentCommand`/`buildCoveragePrompt`, `runCoverageSnapshot`/`getCoveragePctForFile`, and git snapshot helpers from `./shared`.
  * Side effects: Writes progress/warnings to stdout/stderr, executes external commands, and may rollback git-scoped changes.
@@ -30,15 +30,24 @@ import {
   IncreaseCoverageOptions
 } from "./increaseCoverageTypes";
 
+interface CoverageFeedbackContext {
+  exitCode: string;
+  output: string;
+}
+
 export async function processCoverageCandidate(
   candidate: CoverageCandidate,
   options: IncreaseCoverageOptions,
-  scopeGuard: GitScopeGuard | null
+  scopeGuard: GitScopeGuard | null,
+  initialCoverageFeedback: CoverageFeedbackContext | null = null
 ): Promise<boolean> {
   const relPath = path.relative(options.cwd, candidate.filePath) || candidate.filePath;
+  const allowedArtifactPaths = new Set(
+    options.coverageScopeAllowFiles.map((value) => normalizeRelPath(value))
+  );
   let currentCoverage = candidate.baselineCoveragePct;
-  let lastCoverageExitCode = "";
-  let lastCoverageOutput = "";
+  let lastCoverageExitCode = initialCoverageFeedback?.exitCode ?? "";
+  let lastCoverageOutput = initialCoverageFeedback?.output ?? "";
 
   if (options.dryRun) {
     const prompt = buildCoveragePrompt({
@@ -134,30 +143,47 @@ export async function processCoverageCandidate(
       continue;
     }
 
-    const nonTestPaths = touchedPaths.filter((changedPath) => !isLikelyTestRelPath(changedPath));
-    if (nonTestPaths.length > 0) {
+    const unauthorizedPaths = touchedPaths.filter(
+      (changedPath) =>
+        !isLikelyTestRelPath(changedPath) && !allowedArtifactPaths.has(changedPath)
+    );
+    if (unauthorizedPaths.length > 0) {
       process.stderr.write(
-        `[warn] scope violation: non-test files changed while increasing coverage for ${relPath}; restoring\n`
+        `[warn] scope violation: files outside test/artifact allowlist changed while increasing coverage for ${relPath}; restoring\n`
       );
-      for (const changedPath of nonTestPaths) {
+      for (const changedPath of unauthorizedPaths) {
         process.stderr.write(`  non-test change: ${changedPath}\n`);
       }
       await rollbackAttempt(scopeGuard, attemptSnapshot);
       lastCoverageExitCode = "scope-violation";
-      lastCoverageOutput = ["Non-test file changes were reverted:", ...nonTestPaths].join(
-        "\n"
-      );
+      lastCoverageOutput = [
+        "Out-of-scope file changes were reverted:",
+        ...unauthorizedPaths
+      ].join("\n");
       continue;
     }
 
-    if (touchedPaths.length > options.scopeMaxTestFiles) {
+    const touchedTestPaths = touchedPaths.filter((changedPath) =>
+      isLikelyTestRelPath(changedPath)
+    );
+    if (touchedTestPaths.length === 0) {
       process.stderr.write(
-        `[warn] scope violation: touched ${touchedPaths.length} test file(s), max ${options.scopeMaxTestFiles}; restoring\n`
+        `[warn] scope violation: no test files changed for ${relPath}; restoring\n`
+      );
+      await rollbackAttempt(scopeGuard, attemptSnapshot);
+      lastCoverageExitCode = "scope-no-test-edit";
+      lastCoverageOutput = "No test files were edited; attempt was reverted.";
+      continue;
+    }
+
+    if (touchedTestPaths.length > options.scopeMaxTestFiles) {
+      process.stderr.write(
+        `[warn] scope violation: touched ${touchedTestPaths.length} test file(s), max ${options.scopeMaxTestFiles}; restoring\n`
       );
       await rollbackAttempt(scopeGuard, attemptSnapshot);
       lastCoverageExitCode = "scope-test-file-budget";
       lastCoverageOutput =
-        `Edited ${touchedPaths.length} test files, max allowed is ${options.scopeMaxTestFiles}.`;
+        `Edited ${touchedTestPaths.length} test files, max allowed is ${options.scopeMaxTestFiles}.`;
       continue;
     }
 

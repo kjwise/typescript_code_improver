@@ -30,10 +30,13 @@ const coverageCandidateModule = require(path.join(
 const SHARED_MODULE_PATH = path.join(DIST, "shared.js");
 const DEAD_CODE_MODULE_PATH = path.join(DIST, "refactorWordLimitDeadCode.js");
 const FILE_STATE_MODULE_PATH = path.join(DIST, "refactorWordLimitFileState.js");
+const TEMPLATE_MODULE_PATH = path.join(TOOL_ROOT, "dist", "template.js");
 const COVERAGE_HELPERS_MODULE_PATH = path.join(
   DIST,
   "increaseCoverageCandidateHelpers.js"
 );
+const COVERAGE_TYPES_MODULE_PATH = path.join(DIST, "increaseCoverageTypes.js");
+const APPLY_INTENT_HEADER_MODULE_PATH = path.join(DIST, "applyIntentHeader.js");
 
 function serial(name, fn) {
   return test(name, { concurrency: false }, fn);
@@ -72,6 +75,31 @@ async function withPatches(patches, fn) {
       restores[index]();
     }
   }
+}
+
+function applyEnv(overrides) {
+  const snapshot = { ...process.env };
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined) {
+      delete process.env[key];
+      continue;
+    }
+    process.env[key] = value;
+  }
+  return () => {
+    for (const key of Object.keys(process.env)) {
+      if (!(key in snapshot)) {
+        delete process.env[key];
+      }
+    }
+    Object.assign(process.env, snapshot);
+  };
+}
+
+async function loadFreshModule(modulePath) {
+  delete require.cache[require.resolve(modulePath)];
+  require(modulePath);
+  await new Promise((resolve) => setImmediate(resolve));
 }
 
 function createSourceFile(text) {
@@ -131,6 +159,7 @@ function createCoverageOptions(overrides = {}) {
     promptTemplate: "prompt",
     coverageCommand: "echo coverage",
     coverageSummaryFile: "coverage/coverage-summary.json",
+    coverageScopeAllowFiles: ["coverage/coverage-summary.json"],
     coverageOutputLimitChars: 20000,
     coverageTargetPct: 60,
     minCoverageDelta: 0.5,
@@ -762,6 +791,20 @@ serial("runCoverageSnapshot loads summary and supports lookup by file path", asy
   }
 });
 
+serial("increaseCoverageTypes module exposes only TypeScript marker metadata", () => {
+  delete require.cache[require.resolve(COVERAGE_TYPES_MODULE_PATH)];
+  const coverageTypesModule = require(COVERAGE_TYPES_MODULE_PATH);
+  assert.deepEqual(Object.keys(coverageTypesModule), []);
+
+  const esModuleDescriptor = Object.getOwnPropertyDescriptor(
+    coverageTypesModule,
+    "__esModule"
+  );
+  assert.ok(esModuleDescriptor);
+  assert.equal(esModuleDescriptor.value, true);
+  assert.equal(esModuleDescriptor.enumerable, false);
+});
+
 serial("processCoverageCandidate dry-run renders prompt and returns true", async () => {
   let agentCalls = 0;
   const result = await withPatches(
@@ -840,6 +883,150 @@ serial("processCoverageCandidate rejects non-test edits and rolls back", async (
   assert.equal(result, false);
   assert.equal(rollbackCalls, 1);
 });
+
+serial("processCoverageCandidate rejects artifact-only edits and rolls back", async () => {
+  let rollbackCalls = 0;
+  const result = await withPatches(
+    [
+      [
+        SHARED_MODULE_PATH,
+        {
+          captureGitChangeSnapshot: async () => new Set(),
+          runAgentCommand: async () => 0,
+          detectGitChangesSinceSnapshot: async () => ["coverage/coverage-summary.json"]
+        }
+      ],
+      [
+        COVERAGE_HELPERS_MODULE_PATH,
+        {
+          rollbackAttempt: async () => {
+            rollbackCalls += 1;
+            return true;
+          }
+        }
+      ]
+    ],
+    async () =>
+      coverageCandidateModule.processCoverageCandidate(
+        createCoverageCandidate(),
+        createCoverageOptions(),
+        { baselineChangedPaths: new Set() }
+      )
+  );
+  assert.equal(result, false);
+  assert.equal(rollbackCalls, 1);
+});
+
+serial(
+  "processCoverageCandidate injects baseline coverage feedback into first prompt",
+  async () => {
+    let capturedPrompt = "";
+    const result = await withPatches(
+      [
+        [
+          SHARED_MODULE_PATH,
+          {
+            runAgentCommand: async (input) => {
+              capturedPrompt = input.prompt;
+              return 1;
+            }
+          }
+        ]
+      ],
+      async () =>
+        coverageCandidateModule.processCoverageCandidate(
+          createCoverageCandidate(),
+          createCoverageOptions({
+            maxAttempts: 1,
+            promptTemplate: "feedback:\n{{COVERAGE_OUTPUT}}"
+          }),
+          null,
+          { exitCode: "0", output: "BASELINE COVERAGE REPORT" }
+        )
+    );
+    assert.equal(result, false);
+    assert.match(capturedPrompt, /BASELINE COVERAGE REPORT/);
+  }
+);
+
+serial(
+  "processCoverageCandidate allows explicit coverage artifacts alongside test edits",
+  async () => {
+    const result = await withPatches(
+      [
+        [
+          SHARED_MODULE_PATH,
+          {
+            captureGitChangeSnapshot: async () => new Set(),
+            runAgentCommand: async () => 0,
+            detectGitChangesSinceSnapshot: async () => [
+              "src/main.test.ts",
+              "coverage/coverage-summary.json"
+            ]
+          }
+        ],
+        [
+          path.join(DIST, "increaseCoverageCoverage.js"),
+          {
+            runCoverageSnapshot: async () => ({
+              exitCode: 0,
+              output: "ok",
+              snapshot: { linesPctByRelPath: new Map([["src/main.ts", 60]]) }
+            }),
+            getCoveragePctForFile: () => 60
+          }
+        ]
+      ],
+      async () =>
+        coverageCandidateModule.processCoverageCandidate(
+          createCoverageCandidate(),
+          createCoverageOptions({ coverageTargetPct: 60 }),
+          { baselineChangedPaths: new Set() }
+        )
+    );
+    assert.equal(result, true);
+  }
+);
+
+serial(
+  "processCoverageCandidate test-file budget excludes allowed non-test artifacts",
+  async () => {
+    let rollbackCalls = 0;
+    const result = await withPatches(
+      [
+        [
+          SHARED_MODULE_PATH,
+          {
+            captureGitChangeSnapshot: async () => new Set(),
+            runAgentCommand: async () => 0,
+            detectGitChangesSinceSnapshot: async () => [
+              "src/main.test.ts",
+              "src/extra.spec.ts",
+              "coverage/coverage-summary.json"
+            ]
+          }
+        ],
+        [
+          COVERAGE_HELPERS_MODULE_PATH,
+          {
+            rollbackAttempt: async () => {
+              rollbackCalls += 1;
+              return true;
+            }
+          }
+        ]
+      ],
+      async () =>
+        coverageCandidateModule.processCoverageCandidate(
+          createCoverageCandidate(),
+          createCoverageOptions({ scopeMaxTestFiles: 1 }),
+          { baselineChangedPaths: new Set() }
+        )
+    );
+    assert.equal(result, false);
+    assert.equal(rollbackCalls, 1);
+  }
+);
 
 serial("processCoverageCandidate rolls back when coverage command fails after edit", async () => {
   let rollbackCalls = 0;
@@ -974,4 +1161,375 @@ serial("processCoverageCandidate returns true when file already meets target cov
     null
   );
   assert.equal(result, true);
+});
+
+serial(
+  "applyIntentHeader dry-run resolves prompt from repo cwd and uses echo fallback",
+  async () => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tsci-apply-intent-inproc-dry-"));
+    const restoreEnv = applyEnv({
+      AI_FILE_PATH: "src/main.ts",
+      INTENT_PROMPT_FILE: " prompts/custom-intent.md ",
+      PROCESS_DRY_RUN: "1",
+      AI_AGENT_CMD: "",
+      TEST_CMD: "make test"
+    });
+    const previousCwd = process.cwd();
+    const originalExit = process.exit;
+    const originalStdoutWrite = process.stdout.write;
+    const originalStderrWrite = process.stderr.write;
+    const originalChdir = process.chdir;
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    const exitCodes = [];
+    const chdirCalls = [];
+    const captured = {};
+
+    try {
+      process.stdout.write = ((chunk) => {
+        stdoutChunks.push(String(chunk));
+        return true;
+      });
+      process.stderr.write = ((chunk) => {
+        stderrChunks.push(String(chunk));
+        return true;
+      });
+      process.exit = ((code) => {
+        exitCodes.push(code);
+      });
+      process.chdir = ((nextCwd) => {
+        chdirCalls.push(nextCwd);
+        return originalChdir.call(process, nextCwd);
+      });
+
+      await withPatches(
+        [
+          [
+            TEMPLATE_MODULE_PATH,
+            {
+              buildTemplateVars: (filePath, cwd) => {
+                const ext = path.extname(filePath);
+                const relpath = path.relative(cwd, filePath).split(path.sep).join("/");
+                return {
+                  path: filePath,
+                  relpath,
+                  dir: path.dirname(filePath),
+                  name: path.basename(filePath),
+                  stem: path.basename(filePath, ext),
+                  ext
+                };
+              }
+            }
+          ],
+          [
+            SHARED_MODULE_PATH,
+            {
+              resolveRepoCwd: async () => tempDir,
+              getToolRoot: () => "/tool-root",
+              loadPromptTemplateFromFile: async (promptFile, cwd) => {
+                captured.promptFile = promptFile;
+                captured.cwd = cwd;
+                return "PROMPT={{FILE_RELPATH}}";
+              },
+              parseBoolean: () => true,
+              renderPromptTemplate: (_template, vars) => {
+                captured.vars = vars;
+                return `prompt-for:${vars.FILE_RELPATH}`;
+              },
+              runAgentCommand: async (input) => {
+                captured.agentInput = input;
+                return 0;
+              }
+            }
+          ]
+        ],
+        async () => {
+          await loadFreshModule(APPLY_INTENT_HEADER_MODULE_PATH);
+          for (let attempt = 0; attempt < 20; attempt += 1) {
+            if (captured.agentInput || exitCodes.length > 0 || stderrChunks.length > 0) {
+              break;
+            }
+            await new Promise((resolve) => setImmediate(resolve));
+          }
+        }
+      );
+
+      const promptCwd = captured.cwd ?? captured.agentInput?.cwd;
+      assert.ok(promptCwd);
+      const realRepoCwd = await fs.realpath(promptCwd);
+      assert.equal(chdirCalls.length, 1);
+      assert.equal(await fs.realpath(chdirCalls[0]), realRepoCwd);
+      assert.equal(exitCodes.length, 0);
+      assert.equal(stderrChunks.join(""), "");
+      assert.match(stdoutChunks.join(""), /\[intent\] src\/main\.ts/);
+      assert.ok(captured.promptFile);
+      assert.equal(
+        path.relative(realRepoCwd, captured.promptFile).split(path.sep).join("/"),
+        "prompts/custom-intent.md"
+      );
+      assert.equal(captured.vars.FILE_RELPATH, "src/main.ts");
+      assert.equal(captured.vars.TEST_CMD, "make test");
+      assert.equal(captured.vars.ATTEMPT, "1");
+      assert.equal(captured.vars.MAX_ATTEMPTS, "1");
+      assert.equal(captured.agentInput.commandTemplate, "echo {prompt}");
+      assert.equal(await fs.realpath(captured.agentInput.cwd), realRepoCwd);
+      assert.equal(captured.agentInput.dryRun, true);
+      assert.equal(captured.agentInput.prompt, "prompt-for:src/main.ts");
+      assert.equal(
+        path.relative(captured.agentInput.cwd, captured.agentInput.filePath)
+          .split(path.sep)
+          .join("/"),
+        "src/main.ts"
+      );
+    } finally {
+      delete require.cache[require.resolve(APPLY_INTENT_HEADER_MODULE_PATH)];
+      process.stdout.write = originalStdoutWrite;
+      process.stderr.write = originalStderrWrite;
+      process.exit = originalExit;
+      process.chdir = originalChdir;
+      originalChdir.call(process, previousCwd);
+      restoreEnv();
+      await fs.rm(tempDir, { recursive: true, force: true });
+    }
+  }
+);
+
+serial("applyIntentHeader uses default prompt file and exits with agent status", async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tsci-apply-intent-inproc-exit-"));
+  const restoreEnv = applyEnv({
+    AI_FILE_PATH: path.join(tempDir, "src/main.ts"),
+    INTENT_PROMPT_FILE: undefined,
+    PROCESS_DRY_RUN: "0",
+    AI_AGENT_CMD: "codex exec {prompt}",
+    TEST_CMD: ""
+  });
+  const previousCwd = process.cwd();
+  const originalExit = process.exit;
+  const originalStdoutWrite = process.stdout.write;
+  const originalStderrWrite = process.stderr.write;
+  const originalChdir = process.chdir;
+  const stdoutChunks = [];
+  const stderrChunks = [];
+  const exitCodes = [];
+  const chdirCalls = [];
+  const captured = {};
+
+  try {
+    process.stdout.write = ((chunk) => {
+      stdoutChunks.push(String(chunk));
+      return true;
+    });
+    process.stderr.write = ((chunk) => {
+      stderrChunks.push(String(chunk));
+      return true;
+    });
+    process.exit = ((code) => {
+      exitCodes.push(code);
+    });
+    process.chdir = ((nextCwd) => {
+      chdirCalls.push(nextCwd);
+      return originalChdir.call(process, nextCwd);
+    });
+
+    await withPatches(
+      [
+        [
+          TEMPLATE_MODULE_PATH,
+          {
+            buildTemplateVars: (filePath, cwd) => {
+              const ext = path.extname(filePath);
+              const relpath = path.relative(cwd, filePath).split(path.sep).join("/");
+              return {
+                path: filePath,
+                relpath,
+                dir: path.dirname(filePath),
+                name: path.basename(filePath),
+                stem: path.basename(filePath, ext),
+                ext
+              };
+            }
+          }
+        ],
+        [
+          SHARED_MODULE_PATH,
+          {
+            resolveRepoCwd: async (_env, initialCwd) => initialCwd,
+            getToolRoot: () => "/tool-root",
+            loadPromptTemplateFromFile: async (promptFile) => {
+              captured.promptFile = promptFile;
+              return "PROMPT={{FILE_RELPATH}}";
+            },
+            parseBoolean: () => false,
+            renderPromptTemplate: (_template, vars) => `prompt-for:${vars.FILE_RELPATH}`,
+            runAgentCommand: async (input) => {
+              captured.agentInput = input;
+              return 7;
+            }
+          }
+        ]
+      ],
+      async () => {
+        await loadFreshModule(APPLY_INTENT_HEADER_MODULE_PATH);
+      }
+    );
+
+    assert.deepEqual(chdirCalls, []);
+    assert.equal(stderrChunks.join(""), "");
+    assert.match(stdoutChunks.join(""), /\[intent\] .+main\.ts/);
+    assert.deepEqual(exitCodes, [7]);
+    assert.equal(captured.promptFile, path.join("/tool-root", "prompts/intent-header.md"));
+    assert.equal(captured.agentInput.commandTemplate, "codex exec {prompt}");
+    assert.equal(captured.agentInput.dryRun, false);
+  } finally {
+    delete require.cache[require.resolve(APPLY_INTENT_HEADER_MODULE_PATH)];
+    process.stdout.write = originalStdoutWrite;
+    process.stderr.write = originalStderrWrite;
+    process.exit = originalExit;
+    process.chdir = originalChdir;
+    originalChdir.call(process, previousCwd);
+    restoreEnv();
+    await fs.rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+serial("applyIntentHeader reports fatal error when AI_FILE_PATH is missing", async () => {
+  const restoreEnv = applyEnv({
+    AI_FILE_PATH: "",
+    PROCESS_DRY_RUN: "1",
+    AI_AGENT_CMD: ""
+  });
+  const originalExit = process.exit;
+  const originalStdoutWrite = process.stdout.write;
+  const originalStderrWrite = process.stderr.write;
+  const stdoutChunks = [];
+  const stderrChunks = [];
+  const exitCodes = [];
+  let runAgentCalls = 0;
+
+  try {
+    process.stdout.write = ((chunk) => {
+      stdoutChunks.push(String(chunk));
+      return true;
+    });
+    process.stderr.write = ((chunk) => {
+      stderrChunks.push(String(chunk));
+      return true;
+    });
+    process.exit = ((code) => {
+      exitCodes.push(code);
+    });
+
+    await withPatches(
+      [
+        [
+          SHARED_MODULE_PATH,
+          {
+            resolveRepoCwd: async (_env, initialCwd) => initialCwd,
+            runAgentCommand: async () => {
+              runAgentCalls += 1;
+              return 0;
+            }
+          }
+        ]
+      ],
+      async () => {
+        await loadFreshModule(APPLY_INTENT_HEADER_MODULE_PATH);
+      }
+    );
+
+    assert.deepEqual(exitCodes, [1]);
+    assert.equal(runAgentCalls, 0);
+    assert.doesNotMatch(stdoutChunks.join(""), /\[intent\]/);
+    assert.match(
+      stderrChunks.join(""),
+      /\[fatal\] AI_FILE_PATH is required \(this script is run per file\)\./
+    );
+  } finally {
+    delete require.cache[require.resolve(APPLY_INTENT_HEADER_MODULE_PATH)];
+    process.stdout.write = originalStdoutWrite;
+    process.stderr.write = originalStderrWrite;
+    process.exit = originalExit;
+    restoreEnv();
+  }
+});
+
+serial("applyIntentHeader reports fatal error when AI_AGENT_CMD is missing in non-dry run", async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tsci-apply-intent-inproc-cmd-"));
+  const restoreEnv = applyEnv({
+    AI_FILE_PATH: path.join(tempDir, "src/main.ts"),
+    PROCESS_DRY_RUN: "0",
+    AI_AGENT_CMD: ""
+  });
+  const originalExit = process.exit;
+  const originalStdoutWrite = process.stdout.write;
+  const originalStderrWrite = process.stderr.write;
+  const stdoutChunks = [];
+  const stderrChunks = [];
+  const exitCodes = [];
+  let runAgentCalls = 0;
+
+  try {
+    process.stdout.write = ((chunk) => {
+      stdoutChunks.push(String(chunk));
+      return true;
+    });
+    process.stderr.write = ((chunk) => {
+      stderrChunks.push(String(chunk));
+      return true;
+    });
+    process.exit = ((code) => {
+      exitCodes.push(code);
+    });
+
+    await withPatches(
+      [
+        [
+          TEMPLATE_MODULE_PATH,
+          {
+            buildTemplateVars: (filePath, cwd) => {
+              const ext = path.extname(filePath);
+              const relpath = path.relative(cwd, filePath).split(path.sep).join("/");
+              return {
+                path: filePath,
+                relpath,
+                dir: path.dirname(filePath),
+                name: path.basename(filePath),
+                stem: path.basename(filePath, ext),
+                ext
+              };
+            }
+          }
+        ],
+        [
+          SHARED_MODULE_PATH,
+          {
+            resolveRepoCwd: async (_env, initialCwd) => initialCwd,
+            getToolRoot: () => "/tool-root",
+            loadPromptTemplateFromFile: async () => "PROMPT={{FILE_RELPATH}}",
+            parseBoolean: () => false,
+            renderPromptTemplate: () => "prompt",
+            runAgentCommand: async () => {
+              runAgentCalls += 1;
+              return 0;
+            }
+          }
+        ]
+      ],
+      async () => {
+        await loadFreshModule(APPLY_INTENT_HEADER_MODULE_PATH);
+      }
+    );
+
+    assert.deepEqual(exitCodes, [1]);
+    assert.equal(runAgentCalls, 0);
+    assert.doesNotMatch(stdoutChunks.join(""), /\[intent\]/);
+    assert.match(stderrChunks.join(""), /\[fatal\] AI_AGENT_CMD is required\./);
+  } finally {
+    delete require.cache[require.resolve(APPLY_INTENT_HEADER_MODULE_PATH)];
+    process.stdout.write = originalStdoutWrite;
+    process.stderr.write = originalStderrWrite;
+    process.exit = originalExit;
+    restoreEnv();
+    await fs.rm(tempDir, { recursive: true, force: true });
+  }
 });

@@ -114,9 +114,10 @@ These are also exposed as environment variables for each child process:
 - `COVERAGE_CMD` default `make test` (must emit coverage summary JSON)
 - `COVERAGE_SUMMARY_FILE` default `coverage/coverage-summary.json`
 - `COV_MAX_ATTEMPTS` default `4`
-- `COVERAGE_TARGET_PCT` default `100`
+- `COVERAGE_TARGET_PCT` default `80`
 - `COVERAGE_MIN_DELTA` default `0.1`
 - `COV_SCOPE_MAX_TEST_FILES` default `12` (max test files touched per attempt)
+- `COV_SCOPE_ALLOW_FILES` default empty (comma-separated non-test artifact paths allowed during coverage loop; configured `COVERAGE_SUMMARY_FILE` is always allowed)
 - `COVERAGE_PROMPT_FILE` default `prompts/increase-coverage.md`
 - `COVERAGE_OUTPUT_LIMIT_CHARS` default `20000`
 
@@ -223,11 +224,15 @@ Goal: improve production-file line coverage for selected targets by editing test
 
 Behavior:
 - Selects production files under `TARGETS` that are below `COVERAGE_TARGET_PCT`
+- If all selected files already meet `COVERAGE_TARGET_PCT`, picks the single lowest-coverage file below `100%` for one opportunistic increase run
 - Runs iterative per-file AI attempts (`COV_MAX_ATTEMPTS`)
 - Non-dry-run requires `ENFORCE_SCOPE=1` and an available git scope guard
-- Allows only test-file edits (`*.test.*`, `*.spec.*`, `test/**`, `tests/**`, `__tests__/**`, etc.)
-- Blocks and rolls back any non-test edit attempt
+- Allows test-file edits plus explicit coverage artifacts (`COVERAGE_SUMMARY_FILE` and optional `COV_SCOPE_ALLOW_FILES`)
+- Rejects and rolls back attempts that touch no test files (artifact-only edits are not accepted)
+- Blocks and rolls back any out-of-allowlist edit attempt
 - Runs `COVERAGE_CMD` after each attempt and reads `COVERAGE_SUMMARY_FILE`
+- Stochastic edit prompts are constrained to file edits only; they must not run test/coverage commands (validator loop runs `COVERAGE_CMD`)
+- First attempt prompt receives baseline validator output as coverage context
 - Accepts an attempt only when target-file coverage increases by at least `COVERAGE_MIN_DELTA`
 - Rolls back attempts that fail coverage checks or do not improve enough
 

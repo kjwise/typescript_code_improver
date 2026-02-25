@@ -16,6 +16,10 @@ const COVERAGE_SCRIPT = path.join(
   TOOL_ROOT,
   "dist/processes/increaseCoverage.js"
 );
+const APPLY_INTENT_HEADER_SCRIPT = path.join(
+  TOOL_ROOT,
+  "dist/processes/applyIntentHeader.js"
+);
 
 function runNodeScript(scriptPath, env, cwd) {
   return spawnSync(NODE_BIN, [scriptPath], {
@@ -671,6 +675,576 @@ test("increase coverage flow accepts test-only edit when target coverage increas
     assert.equal(mainAfter, mainOriginal);
     assert.notEqual(testAfter, testOriginal);
     assert.match(testAfter, /COVERAGE_100/);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("increase coverage flow rejects artifact-only edits and rolls back attempt", async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tsci-coverage-artifact-only-"));
+  const cleanup = async () => {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  };
+
+  try {
+    const mainFile = path.join(tempDir, "src/main.ts");
+    const testFile = path.join(tempDir, "src/main.test.ts");
+    const mainOriginal = "export const main = 1;\n";
+    const testOriginal = "// COVERAGE_40\n";
+    await writeFile(mainFile, mainOriginal);
+    await writeFile(testFile, testOriginal);
+
+    assert.equal(runCommand("git", ["init"], tempDir).status, 0);
+    assert.equal(
+      runCommand("git", ["config", "user.email", "tester@example.com"], tempDir).status,
+      0
+    );
+    assert.equal(runCommand("git", ["config", "user.name", "tester"], tempDir).status, 0);
+    assert.equal(runCommand("git", ["add", "."], tempDir).status, 0);
+    assert.equal(runCommand("git", ["commit", "-m", "init"], tempDir).status, 0);
+
+    const result = runNodeScript(
+      COVERAGE_SCRIPT,
+      {
+        REPO_ROOT: tempDir,
+        TARGETS: "src",
+        EXT: ".ts",
+        IGNORE: "node_modules,dist,.git",
+        FAIL_FAST: "1",
+        COV_MAX_ATTEMPTS: "1",
+        COVERAGE_CMD: `${NODE_BIN} -e "const fs=require('fs');const p=require('path');const file=p.join(process.cwd(),'src','main.test.ts');const text=fs.existsSync(file)?fs.readFileSync(file,'utf8'):'';const pct=text.includes('COVERAGE_100')?100:40;const summary={total:{lines:{pct}},'src/main.ts':{lines:{total:10,covered:Math.round(pct/10),pct}}};fs.mkdirSync(p.join(process.cwd(),'coverage'),{recursive:true});fs.writeFileSync(p.join(process.cwd(),'coverage','coverage-summary.json'),JSON.stringify(summary));process.exit(0)"`,
+        COVERAGE_SUMMARY_FILE: "coverage/coverage-summary.json",
+        COVERAGE_TARGET_PCT: "100",
+        COVERAGE_MIN_DELTA: "0.1",
+        COV_SCOPE_MAX_TEST_FILES: "3",
+        COVERAGE_OUTPUT_LIMIT_CHARS: "20000",
+        PROCESS_DRY_RUN: "0",
+        ENFORCE_SCOPE: "1",
+        COVERAGE_PROMPT_FILE: path.join(TOOL_ROOT, "prompts/increase-coverage.md"),
+        AI_AGENT_CMD: `${NODE_BIN} -e "const fs=require('fs');const p=require('path');fs.mkdirSync(p.join(process.cwd(),'coverage'),{recursive:true});fs.writeFileSync(p.join(process.cwd(),'coverage','coverage-summary.json'),JSON.stringify({total:{lines:{pct:99}}}));process.exit(0)"`
+      },
+      TOOL_ROOT
+    );
+
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /failed files:\s*1/i);
+    assert.equal(await fs.readFile(mainFile, "utf8"), mainOriginal);
+    assert.equal(await fs.readFile(testFile, "utf8"), testOriginal);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("increase coverage flow requires ENFORCE_SCOPE=1", async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tsci-coverage-enforce-scope-"));
+  const cleanup = async () => {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  };
+
+  try {
+    await writeFile(path.join(tempDir, "src/main.ts"), "export const main = 1;\n");
+
+    const result = runNodeScript(
+      COVERAGE_SCRIPT,
+      {
+        REPO_ROOT: tempDir,
+        TARGETS: "src",
+        EXT: ".ts",
+        IGNORE: "node_modules,dist,.git",
+        PROCESS_DRY_RUN: "1",
+        ENFORCE_SCOPE: "0",
+        COVERAGE_PROMPT_FILE: path.join(TOOL_ROOT, "prompts/increase-coverage.md")
+      },
+      TOOL_ROOT
+    );
+
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /increase-coverage requires ENFORCE_SCOPE=1/i);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("increase coverage flow fails when no production files are discovered", async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tsci-coverage-no-targets-"));
+  const cleanup = async () => {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  };
+
+  try {
+    await writeFile(path.join(tempDir, "src/main.test.ts"), "export const value = 1;\n");
+
+    const result = runNodeScript(
+      COVERAGE_SCRIPT,
+      {
+        REPO_ROOT: tempDir,
+        TARGETS: "src",
+        EXT: ".ts",
+        IGNORE: "node_modules,dist,.git",
+        PROCESS_DRY_RUN: "1",
+        ENFORCE_SCOPE: "1",
+        COVERAGE_PROMPT_FILE: path.join(TOOL_ROOT, "prompts/increase-coverage.md")
+      },
+      TOOL_ROOT
+    );
+
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /no production files found under TARGETS/i);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("increase coverage flow stops when baseline coverage command fails", async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tsci-coverage-baseline-fail-"));
+  const cleanup = async () => {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  };
+
+  try {
+    await writeFile(path.join(tempDir, "src/main.ts"), "export const main = 1;\n");
+    await writeFile(path.join(tempDir, "src/main.test.ts"), "// baseline\n");
+
+    assert.equal(runCommand("git", ["init"], tempDir).status, 0);
+    assert.equal(
+      runCommand("git", ["config", "user.email", "tester@example.com"], tempDir).status,
+      0
+    );
+    assert.equal(runCommand("git", ["config", "user.name", "tester"], tempDir).status, 0);
+    assert.equal(runCommand("git", ["add", "."], tempDir).status, 0);
+    assert.equal(runCommand("git", ["commit", "-m", "init"], tempDir).status, 0);
+
+    const result = runNodeScript(
+      COVERAGE_SCRIPT,
+      {
+        REPO_ROOT: tempDir,
+        TARGETS: "src",
+        EXT: ".ts",
+        IGNORE: "node_modules,dist,.git",
+        FAIL_FAST: "1",
+        COV_MAX_ATTEMPTS: "1",
+        COVERAGE_CMD: `${NODE_BIN} -e "console.error('coverage baseline failed');process.exit(2)"`,
+        COVERAGE_SUMMARY_FILE: "coverage/coverage-summary.json",
+        COVERAGE_TARGET_PCT: "100",
+        COVERAGE_MIN_DELTA: "0.1",
+        COV_SCOPE_MAX_TEST_FILES: "3",
+        COVERAGE_OUTPUT_LIMIT_CHARS: "20000",
+        PROCESS_DRY_RUN: "0",
+        ENFORCE_SCOPE: "1",
+        COVERAGE_PROMPT_FILE: path.join(TOOL_ROOT, "prompts/increase-coverage.md"),
+        AI_AGENT_CMD: `${NODE_BIN} -e "process.exit(0)"`
+      },
+      TOOL_ROOT
+    );
+
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /baseline coverage command failed/i);
+    assert.match(result.stderr, /coverage baseline failed/i);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("increase coverage flow runs opportunistic mode when all files already meet target", async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tsci-coverage-already-met-"));
+  const cleanup = async () => {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  };
+
+  try {
+    const mainFile = path.join(tempDir, "src/main.ts");
+    const testFile = path.join(tempDir, "src/main.test.ts");
+    const mainOriginal = "export const main = 1;\n";
+    await writeFile(mainFile, mainOriginal);
+    await writeFile(testFile, "// COVERAGE_85\n");
+
+    assert.equal(runCommand("git", ["init"], tempDir).status, 0);
+    assert.equal(
+      runCommand("git", ["config", "user.email", "tester@example.com"], tempDir).status,
+      0
+    );
+    assert.equal(runCommand("git", ["config", "user.name", "tester"], tempDir).status, 0);
+    assert.equal(runCommand("git", ["add", "."], tempDir).status, 0);
+    assert.equal(runCommand("git", ["commit", "-m", "init"], tempDir).status, 0);
+
+    const result = runNodeScript(
+      COVERAGE_SCRIPT,
+      {
+        REPO_ROOT: tempDir,
+        TARGETS: "src",
+        EXT: ".ts",
+        IGNORE: "node_modules,dist,.git",
+        FAIL_FAST: "1",
+        COV_MAX_ATTEMPTS: "1",
+        COVERAGE_CMD: `${NODE_BIN} -e "const fs=require('fs');const p=require('path');const file=p.join(process.cwd(),'src','main.test.ts');const text=fs.existsSync(file)?fs.readFileSync(file,'utf8'):'';let pct=85;if(text.includes('COVERAGE_86'))pct=86;const summary={total:{lines:{pct}},'src/main.ts':{lines:{total:10,covered:Math.round(pct/10),pct}}};fs.mkdirSync(p.join(process.cwd(),'coverage'),{recursive:true});fs.writeFileSync(p.join(process.cwd(),'coverage','coverage-summary.json'),JSON.stringify(summary));process.exit(0)"`,
+        COVERAGE_SUMMARY_FILE: "coverage/coverage-summary.json",
+        COVERAGE_TARGET_PCT: "80",
+        COVERAGE_MIN_DELTA: "0.1",
+        COV_SCOPE_MAX_TEST_FILES: "3",
+        COVERAGE_OUTPUT_LIMIT_CHARS: "20000",
+        PROCESS_DRY_RUN: "0",
+        ENFORCE_SCOPE: "1",
+        COVERAGE_PROMPT_FILE: path.join(TOOL_ROOT, "prompts/increase-coverage.md"),
+        AI_AGENT_CMD: `${NODE_BIN} -e "const fs=require('fs');const p=require('path');fs.writeFileSync(p.join(process.cwd(),'src','main.test.ts'),'// COVERAGE_86\\n');process.exit(0)"`
+      },
+      TOOL_ROOT
+    );
+
+    assert.equal(result.status, 0);
+    assert.match(
+      result.stdout,
+      /opportunistic increase on src\/main\.ts \(85\.00% -> >=85\.10%\)/i
+    );
+    assert.match(result.stdout, /\[ok\] src\/main\.ts coverage increased to 86\.00%/i);
+    assert.equal(await fs.readFile(mainFile, "utf8"), mainOriginal);
+    assert.match(await fs.readFile(testFile, "utf8"), /COVERAGE_86/);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("increase coverage flow exits when all files are at 100 percent", async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tsci-coverage-all-hundred-"));
+  const cleanup = async () => {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  };
+
+  try {
+    await writeFile(path.join(tempDir, "src/main.ts"), "export const main = 1;\n");
+    await writeFile(path.join(tempDir, "src/main.test.ts"), "// baseline\n");
+
+    assert.equal(runCommand("git", ["init"], tempDir).status, 0);
+    assert.equal(
+      runCommand("git", ["config", "user.email", "tester@example.com"], tempDir).status,
+      0
+    );
+    assert.equal(runCommand("git", ["config", "user.name", "tester"], tempDir).status, 0);
+    assert.equal(runCommand("git", ["add", "."], tempDir).status, 0);
+    assert.equal(runCommand("git", ["commit", "-m", "init"], tempDir).status, 0);
+
+    const result = runNodeScript(
+      COVERAGE_SCRIPT,
+      {
+        REPO_ROOT: tempDir,
+        TARGETS: "src",
+        EXT: ".ts",
+        IGNORE: "node_modules,dist,.git",
+        FAIL_FAST: "1",
+        COV_MAX_ATTEMPTS: "1",
+        COVERAGE_CMD: `${NODE_BIN} -e "const fs=require('fs');const p=require('path');const summary={total:{lines:{pct:100}},'src/main.ts':{lines:{total:10,covered:10,pct:100}}};fs.mkdirSync(p.join(process.cwd(),'coverage'),{recursive:true});fs.writeFileSync(p.join(process.cwd(),'coverage','coverage-summary.json'),JSON.stringify(summary));process.exit(0)"`,
+        COVERAGE_SUMMARY_FILE: "coverage/coverage-summary.json",
+        COVERAGE_TARGET_PCT: "80",
+        COVERAGE_MIN_DELTA: "0.1",
+        COV_SCOPE_MAX_TEST_FILES: "3",
+        COVERAGE_OUTPUT_LIMIT_CHARS: "20000",
+        PROCESS_DRY_RUN: "0",
+        ENFORCE_SCOPE: "1",
+        COVERAGE_PROMPT_FILE: path.join(TOOL_ROOT, "prompts/increase-coverage.md"),
+        AI_AGENT_CMD: `${NODE_BIN} -e "process.exit(1)"`
+      },
+      TOOL_ROOT
+    );
+
+    assert.equal(result.status, 0);
+    assert.match(
+      result.stdout,
+      /already at or above 80\.00% coverage and all files are above 95\.00% \(treated as converged\)/i
+    );
+  } finally {
+    await cleanup();
+  }
+});
+
+test("increase coverage flow treats >95 percent as converged in opportunistic mode", async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tsci-coverage-converged-95-"));
+  const cleanup = async () => {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  };
+
+  try {
+    const mainFile = path.join(tempDir, "src/main.ts");
+    const testFile = path.join(tempDir, "src/main.test.ts");
+    const testOriginal = "// BASELINE_99_95\n";
+    await writeFile(mainFile, "export const main = 1;\n");
+    await writeFile(testFile, testOriginal);
+
+    assert.equal(runCommand("git", ["init"], tempDir).status, 0);
+    assert.equal(
+      runCommand("git", ["config", "user.email", "tester@example.com"], tempDir).status,
+      0
+    );
+    assert.equal(runCommand("git", ["config", "user.name", "tester"], tempDir).status, 0);
+    assert.equal(runCommand("git", ["add", "."], tempDir).status, 0);
+    assert.equal(runCommand("git", ["commit", "-m", "init"], tempDir).status, 0);
+
+    const result = runNodeScript(
+      COVERAGE_SCRIPT,
+      {
+        REPO_ROOT: tempDir,
+        TARGETS: "src",
+        EXT: ".ts",
+        IGNORE: "node_modules,dist,.git",
+        FAIL_FAST: "1",
+        COV_MAX_ATTEMPTS: "1",
+        COVERAGE_CMD: `${NODE_BIN} -e "const fs=require('fs');const p=require('path');const summary={total:{lines:{pct:99.95}},'src/main.ts':{lines:{total:10,covered:10,pct:99.95}}};fs.mkdirSync(p.join(process.cwd(),'coverage'),{recursive:true});fs.writeFileSync(p.join(process.cwd(),'coverage','coverage-summary.json'),JSON.stringify(summary));process.exit(0)"`,
+        COVERAGE_SUMMARY_FILE: "coverage/coverage-summary.json",
+        COVERAGE_TARGET_PCT: "80",
+        COVERAGE_MIN_DELTA: "0.1",
+        COV_SCOPE_MAX_TEST_FILES: "3",
+        COVERAGE_OUTPUT_LIMIT_CHARS: "20000",
+        PROCESS_DRY_RUN: "0",
+        ENFORCE_SCOPE: "1",
+        COVERAGE_PROMPT_FILE: path.join(TOOL_ROOT, "prompts/increase-coverage.md"),
+        AI_AGENT_CMD: `${NODE_BIN} -e "const fs=require('fs');const p=require('path');fs.writeFileSync(p.join(process.cwd(),'src','main.test.ts'),'// SHOULD_NOT_RUN\\n');process.exit(0)"`
+      },
+      TOOL_ROOT
+    );
+
+    assert.equal(result.status, 0);
+    assert.match(
+      result.stdout,
+      /already at or above 80\.00% coverage and all files are above 95\.00% \(treated as converged\)/i
+    );
+    assert.equal(await fs.readFile(testFile, "utf8"), testOriginal);
+    assert.doesNotMatch(result.stdout, /opportunistic increase on/i);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("increase coverage flow keeps opportunistic mode at exactly 95 percent", async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tsci-coverage-opportunistic-95-"));
+  const cleanup = async () => {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  };
+
+  try {
+    const mainFile = path.join(tempDir, "src/main.ts");
+    const testFile = path.join(tempDir, "src/main.test.ts");
+    await writeFile(mainFile, "export const main = 1;\n");
+    await writeFile(testFile, "// COVERAGE_95\n");
+
+    assert.equal(runCommand("git", ["init"], tempDir).status, 0);
+    assert.equal(
+      runCommand("git", ["config", "user.email", "tester@example.com"], tempDir).status,
+      0
+    );
+    assert.equal(runCommand("git", ["config", "user.name", "tester"], tempDir).status, 0);
+    assert.equal(runCommand("git", ["add", "."], tempDir).status, 0);
+    assert.equal(runCommand("git", ["commit", "-m", "init"], tempDir).status, 0);
+
+    const result = runNodeScript(
+      COVERAGE_SCRIPT,
+      {
+        REPO_ROOT: tempDir,
+        TARGETS: "src",
+        EXT: ".ts",
+        IGNORE: "node_modules,dist,.git",
+        FAIL_FAST: "1",
+        COV_MAX_ATTEMPTS: "1",
+        COVERAGE_CMD: `${NODE_BIN} -e "const fs=require('fs');const p=require('path');const file=p.join(process.cwd(),'src','main.test.ts');const text=fs.existsSync(file)?fs.readFileSync(file,'utf8'):'';let pct=95;if(text.includes('COVERAGE_95_2'))pct=95.2;const summary={total:{lines:{pct}},'src/main.ts':{lines:{total:10,covered:10,pct}}};fs.mkdirSync(p.join(process.cwd(),'coverage'),{recursive:true});fs.writeFileSync(p.join(process.cwd(),'coverage','coverage-summary.json'),JSON.stringify(summary));process.exit(0)"`,
+        COVERAGE_SUMMARY_FILE: "coverage/coverage-summary.json",
+        COVERAGE_TARGET_PCT: "80",
+        COVERAGE_MIN_DELTA: "0.1",
+        COV_SCOPE_MAX_TEST_FILES: "3",
+        COVERAGE_OUTPUT_LIMIT_CHARS: "20000",
+        PROCESS_DRY_RUN: "0",
+        ENFORCE_SCOPE: "1",
+        COVERAGE_PROMPT_FILE: path.join(TOOL_ROOT, "prompts/increase-coverage.md"),
+        AI_AGENT_CMD: `${NODE_BIN} -e "const fs=require('fs');const p=require('path');fs.writeFileSync(p.join(process.cwd(),'src','main.test.ts'),'// COVERAGE_95_2\\n');process.exit(0)"`
+      },
+      TOOL_ROOT
+    );
+
+    assert.equal(result.status, 0);
+    assert.match(
+      result.stdout,
+      /opportunistic increase on src\/main\.ts \(95\.00% -> >=95\.10%\)/i
+    );
+    assert.match(result.stdout, /\[ok\] src\/main\.ts coverage increased to 95\.20%/i);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("apply intent header exits with fatal error when AI_FILE_PATH is missing", () => {
+  const result = runNodeScript(
+    APPLY_INTENT_HEADER_SCRIPT,
+    {
+      AI_FILE_PATH: "",
+      PROCESS_DRY_RUN: "1"
+    },
+    TOOL_ROOT
+  );
+
+  assert.equal(result.status, 1);
+  assert.match(
+    result.stderr,
+    /\[fatal\] AI_FILE_PATH is required \(this script is run per file\)\./
+  );
+});
+
+test("apply intent header requires AI_AGENT_CMD when not in dry run mode", async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tsci-apply-intent-requires-cmd-"));
+  const cleanup = async () => {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  };
+
+  try {
+    const filePath = path.join(tempDir, "src/main.ts");
+    await writeFile(filePath, "export const main = 1;\n");
+
+    const result = runNodeScript(
+      APPLY_INTENT_HEADER_SCRIPT,
+      {
+        REPO_ROOT: tempDir,
+        AI_FILE_PATH: filePath,
+        AI_AGENT_CMD: "",
+        PROCESS_DRY_RUN: "0"
+      },
+      TOOL_ROOT
+    );
+
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /\[fatal\] AI_AGENT_CMD is required\./);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("apply intent header dry-run resolves prompt path from repo cwd and renders relpath", async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tsci-apply-intent-dry-run-"));
+  const cleanup = async () => {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  };
+
+  try {
+    await writeFile(path.join(tempDir, "src/main.ts"), "export const main = 1;\n");
+    await writeFile(
+      path.join(tempDir, "prompts/custom-intent.md"),
+      "FILE={{FILE_RELPATH}}\nNAME={{FILE_NAME}}\n"
+    );
+
+    const result = runNodeScript(
+      APPLY_INTENT_HEADER_SCRIPT,
+      {
+        REPO_ROOT: tempDir,
+        AI_FILE_PATH: "src/main.ts",
+        INTENT_PROMPT_FILE: "prompts/custom-intent.md",
+        AI_AGENT_CMD: "",
+        PROCESS_DRY_RUN: "1"
+      },
+      TOOL_ROOT
+    );
+
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /\[intent\] src\/main\.ts/);
+    assert.match(result.stdout, /\[dry-run\] echo /);
+    assert.match(result.stdout, /FILE=src\/main\.ts/);
+    assert.match(result.stdout, /NAME=main\.ts/);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("apply intent header exits with agent command status when command fails", async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tsci-apply-intent-exit-code-"));
+  const cleanup = async () => {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  };
+
+  try {
+    const filePath = path.join(tempDir, "src/main.ts");
+    await writeFile(filePath, "export const main = 1;\n");
+
+    const result = runNodeScript(
+      APPLY_INTENT_HEADER_SCRIPT,
+      {
+        REPO_ROOT: tempDir,
+        AI_FILE_PATH: "src/main.ts",
+        PROCESS_DRY_RUN: "0",
+        AI_AGENT_CMD: `${NODE_BIN} -e "process.exit(7)"`
+      },
+      TOOL_ROOT
+    );
+
+    assert.equal(result.status, 7);
+    assert.match(result.stdout, /\[intent\] src\/main\.ts/);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("apply intent header succeeds in non-dry-run and passes rendered prompt to agent env", async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tsci-apply-intent-success-"));
+  const cleanup = async () => {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  };
+
+  try {
+    await writeFile(path.join(tempDir, "src/main.ts"), "export const main = 1;\n");
+    await writeFile(
+      path.join(tempDir, "prompts/custom-intent.md"),
+      "REL={{FILE_RELPATH}}\nTEST={{TEST_CMD}}\nATTEMPT={{ATTEMPT}}/{{MAX_ATTEMPTS}}\n"
+    );
+    const captureFile = path.join(tempDir, "agent-capture.json");
+
+    const result = runNodeScript(
+      APPLY_INTENT_HEADER_SCRIPT,
+      {
+        REPO_ROOT: tempDir,
+        AI_FILE_PATH: "src/main.ts",
+        INTENT_PROMPT_FILE: " prompts/custom-intent.md ",
+        PROCESS_DRY_RUN: "0",
+        TEST_CMD: "make test",
+        CAPTURE_FILE: captureFile,
+        AI_AGENT_CMD: `${NODE_BIN} -e "const fs=require('fs');const payload=[process.env.AI_FILE_PATH,process.env.AI_FILE_RELPATH,process.env.AI_PROMPT];fs.writeFileSync(process.env.CAPTURE_FILE,JSON.stringify(payload));process.exit(0)"`
+      },
+      TOOL_ROOT
+    );
+
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /\[intent\] src\/main\.ts/);
+
+    const [capturedFilePath, capturedRelpath, capturedPrompt] = JSON.parse(
+      await fs.readFile(captureFile, "utf8")
+    );
+    const normalizedFilePath = String(capturedFilePath).split(path.sep).join("/");
+    const normalizedRelpath = String(capturedRelpath).split(path.sep).join("/");
+    assert.match(normalizedFilePath, /src\/main\.ts$/);
+    assert.match(normalizedRelpath, /src\/main\.ts$/);
+    assert.match(capturedPrompt, /REL=.*src\/main\.ts/);
+    assert.match(capturedPrompt, /TEST=make test/);
+    assert.match(capturedPrompt, /ATTEMPT=1\/1/);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("apply intent header exits with fatal error when prompt file is missing", async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tsci-apply-intent-missing-prompt-"));
+  const cleanup = async () => {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  };
+
+  try {
+    await writeFile(path.join(tempDir, "src/main.ts"), "export const main = 1;\n");
+
+    const result = runNodeScript(
+      APPLY_INTENT_HEADER_SCRIPT,
+      {
+        REPO_ROOT: tempDir,
+        AI_FILE_PATH: "src/main.ts",
+        INTENT_PROMPT_FILE: "prompts/does-not-exist.md",
+        PROCESS_DRY_RUN: "1"
+      },
+      TOOL_ROOT
+    );
+
+    assert.equal(result.status, 1);
+    assert.doesNotMatch(result.stdout, /\[intent\]/);
+    assert.match(result.stderr, /\[fatal\].*ENOENT/i);
+    assert.match(result.stderr, /prompts[\\/]does-not-exist\.md/);
   } finally {
     await cleanup();
   }

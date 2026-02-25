@@ -1,17 +1,19 @@
 /**
  * Intent: Centralize normalization of increase-coverage process configuration from environment variables.
  * Purpose: Build a validated `IncreaseCoverageOptions` object for `loadIncreaseCoverageOptions`.
- * Mappings: `env` + defaults -> `{ cwd, targets, extensions, failFast, maxAttempts, coverage* }` via `resolveTraversalOptions`, `resolveRepoCwd`, and `loadPromptTemplateFromFile`.
+ * Mappings: `env` + defaults -> `{ cwd, targets, extensions, failFast, maxAttempts, coverage* }` (including coverage artifact allowlist paths) via `resolveTraversalOptions`, `resolveRepoCwd`, and `loadPromptTemplateFromFile`.
  * Side effects: May call `process.chdir(repoCwd)` and reads the prompt template file from disk.
  */
 import path from "node:path";
 import {
   getToolRoot,
   loadPromptTemplateFromFile,
+  normalizeRelPath,
   parseBoolean,
   parsePositiveInt,
   resolveRepoCwd,
-  resolveTraversalOptions
+  resolveTraversalOptions,
+  splitCsv
 } from "./shared";
 import { IncreaseCoverageOptions } from "./increaseCoverageTypes";
 
@@ -19,7 +21,7 @@ const DEFAULT_PROMPT_FILE = "prompts/increase-coverage.md";
 const DEFAULT_COVERAGE_CMD = "make test";
 const DEFAULT_COVERAGE_SUMMARY_FILE = "coverage/coverage-summary.json";
 const DEFAULT_MAX_ATTEMPTS = 4;
-const DEFAULT_COVERAGE_TARGET_PCT = 100;
+const DEFAULT_COVERAGE_TARGET_PCT = 80;
 const DEFAULT_MIN_COVERAGE_DELTA = 0.1;
 const DEFAULT_SCOPE_MAX_TEST_FILES = 12;
 const DEFAULT_OUTPUT_LIMIT_CHARS = 20_000;
@@ -56,6 +58,16 @@ export async function loadIncreaseCoverageOptions(
     cwd,
     coverageSummaryFileRaw || DEFAULT_COVERAGE_SUMMARY_FILE
   );
+  const coverageScopeAllowFiles = new Set<string>();
+  coverageScopeAllowFiles.add(
+    normalizeRelPath(path.relative(cwd, coverageSummaryFile) || coverageSummaryFile)
+  );
+  for (const rawPath of splitCsv(env.COV_SCOPE_ALLOW_FILES)) {
+    const resolvedPath = path.resolve(cwd, rawPath);
+    coverageScopeAllowFiles.add(
+      normalizeRelPath(path.relative(cwd, resolvedPath) || resolvedPath)
+    );
+  }
 
   return {
     cwd,
@@ -66,6 +78,9 @@ export async function loadIncreaseCoverageOptions(
     maxAttempts: parsePositiveInt(env.COV_MAX_ATTEMPTS, DEFAULT_MAX_ATTEMPTS),
     coverageCommand: env.COVERAGE_CMD?.trim() || DEFAULT_COVERAGE_CMD,
     coverageSummaryFile,
+    coverageScopeAllowFiles: Array.from(coverageScopeAllowFiles).sort((a, b) =>
+      a.localeCompare(b)
+    ),
     coverageTargetPct: parseBoundedFloat(
       env.COVERAGE_TARGET_PCT,
       DEFAULT_COVERAGE_TARGET_PCT,

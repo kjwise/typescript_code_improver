@@ -67,6 +67,7 @@ validate: test
 	COVERAGE_TARGET_PCT="1" \
 	COVERAGE_MIN_DELTA="0.1" \
 	COV_SCOPE_MAX_TEST_FILES="12" \
+	COV_SCOPE_ALLOW_FILES="" \
 	COVERAGE_OUTPUT_LIMIT_CHARS="20000" \
 	AI_AGENT_CMD="echo {prompt}" \
 	COVERAGE_PROMPT_FILE="$(CURDIR)/prompts/increase-coverage.md" \

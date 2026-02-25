@@ -13,6 +13,7 @@ export interface IncreaseCoverageOptions {
   maxAttempts: number;
   coverageCommand: string;
   coverageSummaryFile: string;
+  coverageScopeAllowFiles: string[];
   coverageTargetPct: number;
   minCoverageDelta: number;
   promptTemplate: string;
