@@ -1,0 +1,25 @@
+#!/usr/bin/env node
+/* eslint-disable no-console */
+const { spawnSync } = require("node:child_process");
+const path = require("node:path");
+
+function main() {
+  const toolRoot = path.resolve(__dirname, "..");
+  const args = process.argv.slice(2);
+  const makeArgs = args.length > 0 ? args : ["help"];
+
+  const env = { ...process.env };
+  if (!env.REPO && !env.REPO_ROOT) {
+    env.REPO = process.cwd();
+  }
+
+  const result = spawnSync("make", ["-C", toolRoot, ...makeArgs], {
+    stdio: "inherit",
+    env
+  });
+
+  const code = typeof result.status === "number" ? result.status : 1;
+  process.exit(code);
+}
+
+main();

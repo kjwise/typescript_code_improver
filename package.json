@@ -1,0 +1,26 @@
+{
+  "name": "ts-code-improver",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Make-driven TypeScript workflow for per-file AI CLI operations.",
+  "type": "commonjs",
+  "bin": {
+    "tsci": "bin/tsci"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test tests/*.test.js",
+    "start": "node dist/index.js",
+    "process": "npm run build --silent && node dist/index.js",
+    "process:intent-headers": "npm run build --silent && node dist/processes/intentHeadersGated.js",
+    "process:refactor-word-limit": "npm run build --silent && node dist/processes/refactorWordLimit.js",
+    "clean": "rm -rf dist"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.10",
+    "typescript": "^5.8.0"
+  }
+}

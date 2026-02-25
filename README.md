@@ -1,0 +1,226 @@
+# ts_code_improver
+
+Make-driven scaffolding for iterating over TypeScript/Node codebases and running an AI CLI command per matched file.
+
+## What this first iteration does
+
+- Uses `make` with command definitions under `make/`.
+- Accepts a list of files/directories as targets.
+- Recursively discovers matching files from target directories.
+- Excludes test files/directories by default so AI edits only touch production code.
+- Can list the exact test-file set that default mode skips.
+- Includes standardized process targets for intent headers and word-limit refactors.
+- Runs an AI CLI command template once per file.
+- Supports dry-run, concurrency, and fail-fast modes.
+
+## Project layout
+
+- `Makefile`
+- `make/help.mk`
+- `make/node.mk`
+- `make/run.mk`
+- `src/` TypeScript CLI implementation
+
+## Quick start
+
+```bash
+make install
+make dry-run AI_CMD='echo "Would process {relpath}"' TARGETS='src'
+```
+
+Then run a real command template:
+
+```bash
+make run \
+  AI_CMD='codex exec "Review and improve this file: {path}"' \
+  TARGETS='src' \
+  EXT='.ts,.tsx' \
+  CONCURRENCY=2
+```
+
+## Command template placeholders
+
+- `{path}` absolute file path
+- `{relpath}` file path relative to current working directory
+- `{dir}` absolute directory path
+- `{name}` file name with extension
+- `{stem}` file name without extension
+- `{ext}` extension (for example `.ts`)
+
+These are also exposed as environment variables for each child process:
+
+- `AI_FILE_PATH`
+- `AI_FILE_RELPATH`
+- `AI_FILE_DIR`
+- `AI_FILE_NAME`
+- `AI_FILE_STEM`
+- `AI_FILE_EXT`
+
+## Make targets
+
+- `make help`
+- `make install`
+- `make build`
+- `make test`
+- `make validate`
+- `make run`
+- `make dry-run`
+- `make list-tests`
+- `make intent-headers`
+- `make intent-headers-dry-run`
+- `make refactor-word-limit`
+- `make refactor-word-limit-dry-run`
+- `make clean`
+
+## Variables for `make run`
+
+- `TARGETS` default `.` (comma-separated files/directories)
+- `EXT` default `.ts,.tsx,.js,.jsx,.mjs,.cjs`
+- `IGNORE` default `node_modules,dist,.git`
+- `EXCLUDE_TESTS` default `1` (set `0` to include tests)
+- `CONCURRENCY` default `1`
+- `DRY_RUN` default `0`
+- `FAIL_FAST` default `0`
+- `AI_CMD` command template (required unless passed via CLI `--command`)
+- `AI_AGENT_CMD` agent command template for standardized processes (default `codex exec --full-auto -m gpt-5.3-codex -c model_reasoning_effort=xhigh {prompt}`)
+- `PROCESS_DRY_RUN` default `0` for standardized processes
+- `ENFORCE_SCOPE` default `1` (when git is available, block off-target edits and auto-restore unauthorized paths)
+- `INTENT_PROMPT_FILE` default `prompts/intent-header.md`
+- `INTENT_MAX_ATTEMPTS` default `3`
+- `INTENT_BASELINE_TESTS` default `0` (set `1` to run tests once before any edits)
+- `PROMPT_BASE_FILE` default `prompts/_base.md`
+- `WORD_LIMIT` default `600`
+- `REF_MAX_ATTEMPTS` default `4`
+- `TEST_CMD` default `make test`
+- `TEST_OUTPUT_LIMIT_CHARS` default `20000`
+- `REFACTOR_PROMPT_FILE` default `prompts/refactor-word-limit.md`
+
+## Direct CLI usage
+
+```bash
+npm run process -- --targets src --ext .ts,.tsx --command 'echo {relpath}' --dry-run
+```
+
+Include tests intentionally:
+
+```bash
+make run EXCLUDE_TESTS=0 AI_CMD='echo {relpath}' TARGETS='src,tests'
+```
+
+Or via CLI:
+
+```bash
+npm run process -- --targets src,tests --include-tests --command 'echo {relpath}' --dry-run
+```
+
+List the exact test files skipped by default:
+
+```bash
+make list-tests TARGETS='src,tests' EXT='.ts,.tsx,.js,.jsx'
+```
+
+Or via CLI:
+
+```bash
+npm run process -- --targets src,tests --ext .ts,.tsx --list-tests
+```
+
+## Standardized process: intent headers
+
+Goal: for each production source file, AI writes or updates a concise header documenting intent, purpose, and mappings.
+
+Example:
+
+```bash
+make intent-headers \
+  REPO='.' \
+  TARGETS='src' \
+  EXT='.ts,.tsx,.js,.jsx' \
+  TEST_CMD='make test' \
+  INTENT_BASELINE_TESTS=0 \
+  AI_AGENT_CMD='codex exec --full-auto -m gpt-5.3-codex -c model_reasoning_effort=xhigh {prompt}'
+```
+
+Dry-run:
+
+```bash
+make intent-headers-dry-run TARGETS='src'
+```
+
+Safety:
+- If an AI attempt fails command execution, header validation, or tests, that attempt's file edit is rolled back before the next attempt.
+- If a file still fails after max attempts, the tool leaves the file at the last known-good content.
+- When git metadata is available and `ENFORCE_SCOPE=1`, off-target file edits are automatically reverted.
+
+## Standardized process: deterministic word-limit refactor
+
+Goal: identify production files above `WORD_LIMIT`, ask AI to refactor them toward thin wrappers, and after each edited file run tests while enforcing that test files remain unchanged.
+
+Behavior:
+- Uses deterministic word counting regex: `[A-Za-z0-9_]+`
+- Processes only production files (same test exclusion rules)
+- Runs `TEST_CMD` after each edited file
+- Detects test-file drift and restores tests to baseline if AI changed them
+- Rolls back per-attempt file edits when AI command/tests/drift checks fail
+- Leaves each file at the last known-good content if attempts are exhausted
+- When git metadata is available and `ENFORCE_SCOPE=1`, blocks and reverts off-target edits
+- Accepted in-scope edits advance the scope baseline so multi-file runs remain valid
+- Retries per file up to `REF_MAX_ATTEMPTS`
+
+Validate the tooling itself:
+
+```bash
+make test
+make validate
+```
+
+Example:
+
+```bash
+make refactor-word-limit \
+  REPO='.' \
+  TARGETS='src' \
+  EXT='.ts,.tsx' \
+  WORD_LIMIT=450 \
+  REF_MAX_ATTEMPTS=5 \
+  TEST_CMD='make test' \
+  AI_AGENT_CMD='codex exec --full-auto -m gpt-5.3-codex -c model_reasoning_effort=xhigh {prompt}'
+```
+
+## Running Against Another Repo
+
+Run from this tool repo and point `REPO` at the target repo root so `codex exec` and `make test` execute inside the target repo (and pick up its `AGENTS.md` conventions):
+
+```bash
+make intent-headers REPO='/path/to/target-repo' TARGETS='src'
+make refactor-word-limit REPO='/path/to/target-repo' TARGETS='src' WORD_LIMIT=450
+```
+
+## Packaging / Alias
+
+Local CLI wrapper (recommended):
+
+```bash
+cd /path/to/ts_code_improver
+npm install
+npm link
+```
+
+Then from anywhere:
+
+```bash
+cd /path/to/target-repo
+tsci intent-headers TARGETS='src'
+```
+
+Simple shell alias (no install):
+
+```bash
+alias tsci='make -C /path/to/ts_code_improver'
+```
+
+Dry-run:
+
+```bash
+make refactor-word-limit-dry-run TARGETS='src' WORD_LIMIT=450
+```
