@@ -18,6 +18,7 @@ import {
   deterministicWordCount,
   getToolRoot,
   GitScopeGuard,
+  isLikelyTestRelPath,
   loadPromptTemplateFromFile,
   parseBoolean,
   parsePositiveInt,
@@ -35,6 +36,7 @@ const DEFAULT_PROMPT_FILE = "prompts/refactor-word-limit.md";
 const DEFAULT_TEST_CMD = "make test";
 const DEFAULT_WORD_LIMIT = 600;
 const DEFAULT_MAX_ATTEMPTS = 4;
+const DEFAULT_SCOPE_MAX_NON_TARGET_LINE_LOSS = 30;
 
 interface RefactorOptions {
   cwd: string;
@@ -51,6 +53,7 @@ interface RefactorOptions {
   enforceScope: boolean;
   scopeAllowAdditionalFiles: boolean;
   scopeMaxAdditionalFiles: number;
+  scopeMaxNonTargetLineLoss: number;
 }
 
 interface TestBaseline {
@@ -66,6 +69,12 @@ interface TestDrift {
 interface CandidateFile {
   filePath: string;
   wordCount: number;
+}
+
+interface NonTargetLineLossViolation {
+  maxAllowed: number;
+  totalLineLoss: number;
+  perFileLosses: Array<{ relPath: string; lineLoss: number }>;
 }
 
 async function safeReadFile(filePath: string): Promise<string | null> {
@@ -121,6 +130,110 @@ function sortByPath(values: string[]): string[] {
   return values.slice().sort((a, b) => a.localeCompare(b));
 }
 
+function normalizeRelPath(relPath: string): string {
+  return relPath.replace(/\\/g, "/");
+}
+
+function resolveFromRelPath(cwd: string, relPath: string): string {
+  return path.resolve(cwd, ...relPath.split("/"));
+}
+
+function deterministicLineCount(content: string | null): number {
+  if (!content) {
+    return 0;
+  }
+  const normalized = content.replace(/\r\n/g, "\n");
+  if (!normalized) {
+    return 0;
+  }
+  return normalized.endsWith("\n")
+    ? normalized.slice(0, normalized.length - 1).split("\n").length
+    : normalized.split("\n").length;
+}
+
+async function captureSiblingScopeBaseline(
+  options: RefactorOptions,
+  targetFilePath: string
+): Promise<Map<string, string | null>> {
+  const baseline = new Map<string, string | null>();
+  const targetDir = path.dirname(targetFilePath);
+  let entries: Array<{ name: string; isFile: boolean }> = [];
+  try {
+    const dirEntries = await fs.readdir(targetDir, { withFileTypes: true });
+    entries = dirEntries.map((entry) => ({ name: entry.name, isFile: entry.isFile() }));
+  } catch {
+    return baseline;
+  }
+
+  const allowedExtensions = new Set(options.extensions.map((ext) => ext.toLowerCase()));
+  for (const entry of entries) {
+    if (!entry.isFile) {
+      continue;
+    }
+
+    const siblingPath = path.join(targetDir, entry.name);
+    if (siblingPath === targetFilePath) {
+      continue;
+    }
+
+    const siblingRelPath = normalizeRelPath(path.relative(options.cwd, siblingPath));
+    if (isLikelyTestRelPath(siblingRelPath)) {
+      continue;
+    }
+
+    if (allowedExtensions.size > 0) {
+      const siblingExt = path.extname(siblingPath).toLowerCase();
+      if (!allowedExtensions.has(siblingExt)) {
+        continue;
+      }
+    }
+
+    baseline.set(siblingRelPath, await safeReadFile(siblingPath));
+  }
+
+  return baseline;
+}
+
+async function detectNonTargetLineLossViolation(
+  options: RefactorOptions,
+  allowedRelPaths: string[],
+  targetRelPath: string,
+  baseline: Map<string, string | null>
+): Promise<NonTargetLineLossViolation | null> {
+  const losses: Array<{ relPath: string; lineLoss: number }> = [];
+  let totalLineLoss = 0;
+
+  for (const relPath of allowedRelPaths) {
+    if (relPath === targetRelPath) {
+      continue;
+    }
+
+    const beforeContent = baseline.get(relPath) ?? null;
+    const afterContent = await safeReadFile(resolveFromRelPath(options.cwd, relPath));
+    const lineLoss = Math.max(
+      0,
+      deterministicLineCount(beforeContent) - deterministicLineCount(afterContent)
+    );
+    if (lineLoss <= 0) {
+      continue;
+    }
+
+    losses.push({ relPath, lineLoss });
+    totalLineLoss += lineLoss;
+  }
+
+  if (totalLineLoss <= options.scopeMaxNonTargetLineLoss) {
+    return null;
+  }
+
+  losses.sort((a, b) => a.relPath.localeCompare(b.relPath));
+  return {
+    maxAllowed: options.scopeMaxNonTargetLineLoss,
+    totalLineLoss,
+    perFileLosses: losses
+  };
+}
+
 async function loadOptions(env: NodeJS.ProcessEnv): Promise<RefactorOptions> {
   const initialCwd = process.cwd();
   const repoCwd = await resolveRepoCwd(env, initialCwd);
@@ -156,7 +269,11 @@ async function loadOptions(env: NodeJS.ProcessEnv): Promise<RefactorOptions> {
     testOutputLimitChars,
     enforceScope: parseBoolean(env.ENFORCE_SCOPE, true),
     scopeAllowAdditionalFiles: parseBoolean(env.SCOPE_ALLOW_ADDITIONAL_FILES, false),
-    scopeMaxAdditionalFiles: parsePositiveInt(env.SCOPE_MAX_ADDITIONAL_FILES, 3)
+    scopeMaxAdditionalFiles: parsePositiveInt(env.SCOPE_MAX_ADDITIONAL_FILES, 3),
+    scopeMaxNonTargetLineLoss: parsePositiveInt(
+      env.SCOPE_MAX_NON_TARGET_LINE_LOSS,
+      DEFAULT_SCOPE_MAX_NON_TARGET_LINE_LOSS
+    )
   };
 }
 
@@ -326,6 +443,11 @@ async function processCandidate(
     return false;
   }
   let bestKnownGoodContent = initialContent;
+  const targetRelPath = normalizeRelPath(path.relative(options.cwd, candidate.filePath));
+  const siblingScopeBaseline =
+    scopeGuard !== null && options.scopeAllowAdditionalFiles
+      ? await captureSiblingScopeBaseline(options, candidate.filePath)
+      : null;
 
   let lastTestExitCode = "";
   let lastTestOutput = "";
@@ -437,6 +559,37 @@ async function processCandidate(
             beforeContent
           );
           continue;
+        } else if (siblingScopeBaseline !== null) {
+          const lineLossViolation = await detectNonTargetLineLossViolation(
+            options,
+            allowedRelPaths,
+            targetRelPath,
+            siblingScopeBaseline
+          );
+          if (lineLossViolation !== null) {
+            process.stderr.write(
+              `[warn] scope line-loss violation: non-target files lost ${lineLossViolation.totalLineLoss} line(s) (max ${lineLossViolation.maxAllowed}); restoring\n`
+            );
+            for (const loss of lineLossViolation.perFileLosses) {
+              process.stderr.write(
+                `  non-target line loss: ${loss.relPath} (-${loss.lineLoss})\n`
+              );
+            }
+            lastTestExitCode = "scope-line-loss";
+            lastTestOutput = [
+              `Non-target files exceeded line-loss budget (${lineLossViolation.totalLineLoss} > ${lineLossViolation.maxAllowed}).`,
+              ...lineLossViolation.perFileLosses.map(
+                (loss) => `${loss.relPath}:-${loss.lineLoss}`
+              )
+            ].join("\n");
+            await rollbackAttemptChanges(
+              scopeGuard,
+              attemptScopeSnapshot,
+              candidate.filePath,
+              beforeContent
+            );
+            continue;
+          }
         }
       }
     }

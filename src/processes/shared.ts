@@ -1,13 +1,11 @@
-/**
- * Intent: Centralize shared process helpers used by ts_code_improver workflows.
- * Purpose: Parse env/traversal options, resolve repo paths/templates, guard git scope, and run shell/agent commands.
- * Mappings: process/env + file/template inputs -> TraversalOptions, rendered prompt/commands, git change sets, and exit/output data; depends on node:child_process, node:fs, and ../template.
- * Side effects: Reads files and git state, spawns git/shell subprocesses, and writes subprocess or dry-run output to stdout/stderr.
- */
 import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { buildTemplateVars, renderCommandTemplate } from "../template";
+import {
+  buildProcessEnv,
+  buildTemplateVars,
+  renderCommandTemplate
+} from "../template";
 
 export const DEFAULT_EXTENSIONS = [
   ".ts",
@@ -27,14 +25,7 @@ export interface TraversalOptions {
 }
 
 export function splitCsv(value: string | undefined): string[] {
-  if (!value) {
-    return [];
-  }
-
-  return value
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
+  return value ? value.split(",").map((item) => item.trim()).filter(Boolean) : [];
 }
 
 export function normalizeExtensions(values: string[]): string[] {
@@ -43,16 +34,19 @@ export function normalizeExtensions(values: string[]): string[] {
   );
 }
 
+const TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
+const FALSE_VALUES = new Set(["0", "false", "no", "off"]);
+
 export function parseBoolean(value: string | undefined, fallback: boolean): boolean {
   if (value === undefined) {
     return fallback;
   }
 
   const normalized = value.toLowerCase();
-  if (["1", "true", "yes", "on"].includes(normalized)) {
+  if (TRUE_VALUES.has(normalized)) {
     return true;
   }
-  if (["0", "false", "no", "off"].includes(normalized)) {
+  if (FALSE_VALUES.has(normalized)) {
     return false;
   }
 
@@ -60,10 +54,7 @@ export function parseBoolean(value: string | undefined, fallback: boolean): bool
 }
 
 export function parsePositiveInt(value: string | undefined, fallback: number): number {
-  if (!value) {
-    return fallback;
-  }
-  const parsed = Number.parseInt(value, 10);
+  const parsed = value ? Number.parseInt(value, 10) : Number.NaN;
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
@@ -84,32 +75,18 @@ export async function readFileText(filePath: string): Promise<string> {
 }
 
 export function getToolRoot(): string {
-  // Runtime path is <toolRoot>/dist/processes when compiled.
   return path.resolve(__dirname, "../..");
 }
 
-async function pathExists(filePath: string): Promise<boolean> {
-  try {
-    await fs.stat(filePath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export async function findGitRoot(startDir: string): Promise<string | null> {
-  let current = path.resolve(startDir);
-
-  while (true) {
-    if (await pathExists(path.join(current, ".git"))) {
+  for (let current = path.resolve(startDir); ; current = path.dirname(current)) {
+    if (await fs.stat(path.join(current, ".git")).then(() => true, () => false)) {
       return current;
     }
-
     const parent = path.dirname(current);
     if (parent === current) {
       return null;
     }
-    current = parent;
   }
 }
 
@@ -132,40 +109,12 @@ function normalizeRelPath(filePath: string): string {
   return filePath.replaceAll(path.sep, "/");
 }
 
-const TEST_DIRECTORY_NAMES = new Set([
-  "__snapshots__",
-  "__tests__",
-  "cypress",
-  "e2e",
-  "spec",
-  "specs",
-  "test",
-  "tests"
-]);
-
-const TEST_FILE_PATTERNS: RegExp[] = [
-  /\.(test|spec|e2e|cy)\.[^.]+$/i,
-  /(^|[._-])(test|spec|e2e|cy)\.[^.]+$/i
-];
+const TEST_SEGMENT = /(^|\/)(?:__snapshots__|__tests__|cypress|e2e|specs?|tests?)(?=\/|$)/i;
+const TEST_FILE = /(?:\.(?:test|spec|e2e|cy)|(?:^|[._-])(?:test|spec|e2e|cy))\.[^.]+$/i;
 
 export function isLikelyTestRelPath(relPath: string): boolean {
   const normalized = normalizeRelPath(relPath);
-  const parts = normalized.split("/");
-  const fileName = parts[parts.length - 1] ?? "";
-
-  for (const segment of parts.slice(0, -1)) {
-    if (TEST_DIRECTORY_NAMES.has(segment.toLowerCase())) {
-      return true;
-    }
-  }
-
-  for (const pattern of TEST_FILE_PATTERNS) {
-    if (pattern.test(fileName)) {
-      return true;
-    }
-  }
-
-  return false;
+  return TEST_SEGMENT.test(normalized) || TEST_FILE.test(path.posix.basename(normalized));
 }
 
 interface SilentCommandResult {
@@ -174,33 +123,55 @@ interface SilentCommandResult {
   stderr: string;
 }
 
-async function runCommandCaptureSilent(
+interface CommandCaptureOptions {
+  cwd: string;
+  args?: string[];
+  env?: NodeJS.ProcessEnv;
+  shell?: boolean;
+  inheritOutput?: boolean;
+  limit?: number;
+}
+
+function appendLimited(value: string, chunk: string, limit: number | undefined): string {
+  const next = value + chunk;
+  return limit !== undefined && next.length > limit ? next.slice(next.length - limit) : next;
+}
+
+async function runCommandCapture(
   command: string,
-  args: string[],
-  cwd: string
+  options: CommandCaptureOptions
 ): Promise<SilentCommandResult> {
+  const { cwd, args, env, shell, inheritOutput, limit } = options;
   return new Promise((resolve) => {
-    const child = spawn(command, args, {
-      cwd,
-      stdio: ["ignore", "pipe", "pipe"]
-    });
+    const stdio: ["ignore" | "inherit", "pipe", "pipe"] = [
+      inheritOutput ? "inherit" : "ignore",
+      "pipe",
+      "pipe"
+    ];
+    const child = args
+      ? spawn(command, args, { cwd, env, shell, stdio })
+      : spawn(command, { cwd, env, shell, stdio });
 
     let stdout = "";
     let stderr = "";
 
     child.stdout?.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString("utf8");
+      const text = chunk.toString("utf8");
+      if (inheritOutput) {
+        process.stdout.write(text);
+      }
+      stdout = appendLimited(stdout, text, limit);
     });
     child.stderr?.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString("utf8");
+      const text = chunk.toString("utf8");
+      if (inheritOutput) {
+        process.stderr.write(text);
+      }
+      stderr = appendLimited(stderr, text, limit);
     });
 
-    child.on("error", () => {
-      resolve({ exitCode: 1, stdout, stderr });
-    });
-    child.on("close", (code) => {
-      resolve({ exitCode: code ?? 1, stdout, stderr });
-    });
+    child.on("error", () => resolve({ exitCode: 1, stdout, stderr }));
+    child.on("close", (code) => resolve({ exitCode: code ?? 1, stdout, stderr }));
   });
 }
 
@@ -208,7 +179,7 @@ async function runGitCommandSilent(
   cwd: string,
   args: string[]
 ): Promise<SilentCommandResult> {
-  return runCommandCaptureSilent("git", args, cwd);
+  return runCommandCapture("git", { cwd, args });
 }
 
 async function captureGitChangedPaths(cwd: string): Promise<Set<string> | null> {
@@ -224,28 +195,25 @@ async function captureGitChangedPaths(cwd: string): Promise<Set<string> | null> 
   }
 
   const changed = new Set<string>();
-  const lines = result.stdout.split(/\r?\n/).map((line) => line.trimEnd());
-  for (const line of lines) {
-    if (!line) {
+  for (const line of result.stdout.split(/\r?\n/)) {
+    const entry = line.trimEnd().slice(3);
+    if (!entry) {
       continue;
     }
-
-    const entry = line.slice(3);
-    if (entry.includes(" -> ")) {
-      const [fromPath, toPath] = entry.split(" -> ");
-      if (fromPath) {
-        changed.add(normalizeRelPath(fromPath));
-      }
-      if (toPath) {
-        changed.add(normalizeRelPath(toPath));
-      }
-      continue;
+    const [fromPath, toPath] = entry.split(" -> ");
+    changed.add(normalizeRelPath(fromPath || entry));
+    if (toPath) {
+      changed.add(normalizeRelPath(toPath));
     }
-
-    changed.add(normalizeRelPath(entry));
   }
 
   return changed;
+}
+
+function sortedSetDiff(values: Set<string>, excluded: Set<string>): string[] {
+  return Array.from(values)
+    .filter((value) => !excluded.has(value))
+    .sort((a, b) => a.localeCompare(b));
 }
 
 export interface GitScopeGuard {
@@ -292,21 +260,11 @@ export async function detectUnauthorizedGitChanges(
     return null;
   }
 
-  const allowed = new Set(allowedRelPaths.map(normalizeRelPath));
-  const unauthorized: string[] = [];
-
-  for (const changedPath of currentChangedPaths) {
-    if (guard.baselineChangedPaths.has(changedPath)) {
-      continue;
-    }
-    if (allowed.has(changedPath)) {
-      continue;
-    }
-    unauthorized.push(changedPath);
+  const ignored = new Set(guard.baselineChangedPaths);
+  for (const allowedPath of allowedRelPaths) {
+    ignored.add(normalizeRelPath(allowedPath));
   }
-
-  unauthorized.sort((a, b) => a.localeCompare(b));
-  return unauthorized;
+  return sortedSetDiff(currentChangedPaths, ignored);
 }
 
 export async function captureGitChangeSnapshot(
@@ -327,17 +285,7 @@ export async function detectGitChangesSinceSnapshot(
   if (currentChangedPaths === null) {
     return null;
   }
-
-  const changedSinceSnapshot: string[] = [];
-  for (const changedPath of currentChangedPaths) {
-    if (snapshot.has(changedPath)) {
-      continue;
-    }
-    changedSinceSnapshot.push(changedPath);
-  }
-
-  changedSinceSnapshot.sort((a, b) => a.localeCompare(b));
-  return changedSinceSnapshot;
+  return sortedSetDiff(currentChangedPaths, snapshot);
 }
 
 export async function buildScopeAllowlistForAttempt(
@@ -361,32 +309,20 @@ export async function buildScopeAllowlistForAttempt(
 
   const allowedExtensions = new Set(options.extensions.map((ext) => ext.toLowerCase()));
   const targetDir = path.posix.dirname(targetRelPath);
-  const additionalCandidates: string[] = [];
+  const additionalCandidates = Array.from(currentChangedPaths)
+    .filter((changedPath) => !guard.baselineChangedPaths.has(changedPath))
+    .filter((changedPath) => changedPath !== targetRelPath)
+    .filter((changedPath) => path.posix.dirname(changedPath) === targetDir)
+    .filter((changedPath) => !isLikelyTestRelPath(changedPath))
+    .filter((changedPath) =>
+      allowedExtensions.size === 0
+        ? true
+        : allowedExtensions.has(path.posix.extname(changedPath).toLowerCase())
+    )
+    .sort((a, b) => a.localeCompare(b))
+    .slice(0, options.maxAdditionalFiles);
 
-  for (const changedPath of currentChangedPaths) {
-    if (guard.baselineChangedPaths.has(changedPath)) {
-      continue;
-    }
-    if (changedPath === targetRelPath) {
-      continue;
-    }
-    if (path.posix.dirname(changedPath) !== targetDir) {
-      continue;
-    }
-    if (isLikelyTestRelPath(changedPath)) {
-      continue;
-    }
-    if (allowedExtensions.size > 0) {
-      const changedExt = path.posix.extname(changedPath).toLowerCase();
-      if (!allowedExtensions.has(changedExt)) {
-        continue;
-      }
-    }
-    additionalCandidates.push(changedPath);
-  }
-
-  additionalCandidates.sort((a, b) => a.localeCompare(b));
-  for (const relPath of additionalCandidates.slice(0, options.maxAdditionalFiles)) {
+  for (const relPath of additionalCandidates) {
     allowed.add(relPath);
   }
 
@@ -444,48 +380,28 @@ export async function loadPromptTemplateFromFile(
 ): Promise<string> {
   const raw = await fs.readFile(promptFilePath, "utf8");
   const lines = raw.split(/\r?\n/);
-
   const firstNonEmptyIndex = lines.findIndex((line) => line.trim() !== "");
   if (firstNonEmptyIndex === -1) {
     return raw;
   }
-
-  const baseMatch = lines[firstNonEmptyIndex].match(
-    /^<!--\s*base:\s*(.+?)\s*-->$/i
-  );
+  const baseMatch = lines[firstNonEmptyIndex].match(/^<!--\s*base:\s*(.+?)\s*-->$/i);
   if (!baseMatch) {
     return raw;
   }
 
-  const baseFromPrompt = baseMatch[1];
-  const baseFromEnv = env.PROMPT_BASE_FILE;
-  const basePath = baseFromEnv && baseFromEnv.trim() ? baseFromEnv : baseFromPrompt;
-
-  lines.splice(firstNonEmptyIndex, 1);
-  if (lines[firstNonEmptyIndex]?.trim() === "") {
-    lines.splice(firstNonEmptyIndex, 1);
-  }
-
+  const baseFromEnv = env.PROMPT_BASE_FILE?.trim();
+  const basePath = baseFromEnv || baseMatch[1];
+  lines.splice(firstNonEmptyIndex, lines[firstNonEmptyIndex + 1]?.trim() === "" ? 2 : 1);
   const body = lines.join("\n");
-  const resolvedBasePath = (() => {
-    if (path.isAbsolute(basePath)) {
-      return basePath;
-    }
-
-    if (baseFromEnv && baseFromEnv.trim()) {
-      return path.resolve(cwd, basePath);
-    }
-
-    return path.resolve(path.dirname(promptFilePath), basePath);
-  })();
+  const resolvedBasePath = path.isAbsolute(basePath)
+    ? basePath
+    : path.resolve(baseFromEnv ? cwd : path.dirname(promptFilePath), basePath);
   const base = await fs.readFile(resolvedBasePath, "utf8");
 
   const marker = "{{TASK_BODY}}";
-  if (base.includes(marker)) {
-    return base.replace(marker, body.trimStart());
-  }
-
-  return `${base.trimEnd()}\n\n${body.trimStart()}`;
+  return base.includes(marker)
+    ? base.replace(marker, body.trimStart())
+    : `${base.trimEnd()}\n\n${body.trimStart()}`;
 }
 
 export async function runShellCommand(
@@ -531,47 +447,14 @@ export async function runShellCommandCapture(
     return { exitCode: 0, stdout: "", stderr: "", combined: "" };
   }
 
-  const limit = Math.max(1, captureLimitChars);
-  const trimToLimit = (value: string): string => {
-    return value.length > limit ? value.slice(value.length - limit) : value;
-  };
-
-  return new Promise((resolve) => {
-    const child = spawn(command, {
-      cwd,
-      env,
-      shell: true,
-      stdio: ["inherit", "pipe", "pipe"]
-    });
-
-    let stdout = "";
-    let stderr = "";
-
-    child.stdout?.on("data", (chunk: Buffer) => {
-      const text = chunk.toString("utf8");
-      process.stdout.write(text);
-      stdout = trimToLimit(stdout + text);
-    });
-
-    child.stderr?.on("data", (chunk: Buffer) => {
-      const text = chunk.toString("utf8");
-      process.stderr.write(text);
-      stderr = trimToLimit(stderr + text);
-    });
-
-    child.on("error", () => {
-      resolve({ exitCode: 1, stdout, stderr, combined: `${stdout}\n${stderr}`.trim() });
-    });
-
-    child.on("close", (code) => {
-      resolve({
-        exitCode: code ?? 1,
-        stdout,
-        stderr,
-        combined: `${stdout}\n${stderr}`.trim()
-      });
-    });
+  const result = await runCommandCapture(command, {
+    cwd,
+    env,
+    shell: true,
+    inheritOutput: true,
+    limit: Math.max(1, captureLimitChars)
   });
+  return { ...result, combined: `${result.stdout}\n${result.stderr}`.trim() };
 }
 
 export interface RunAgentCommandOptions {
@@ -588,15 +471,7 @@ export async function runAgentCommand(
 ): Promise<number> {
   const absolutePath = path.resolve(options.cwd, options.filePath);
   const fileVars = buildTemplateVars(absolutePath, options.cwd);
-  const mergedVars: Record<string, string> = {
-    prompt: options.prompt,
-    path: fileVars.path,
-    relpath: fileVars.relpath,
-    dir: fileVars.dir,
-    name: fileVars.name,
-    stem: fileVars.stem,
-    ext: fileVars.ext
-  };
+  const mergedVars: Record<string, string> = { prompt: options.prompt, ...fileVars };
 
   for (const [key, value] of Object.entries(options.extraVars ?? {})) {
     mergedVars[key.toLowerCase()] = value;
@@ -604,14 +479,8 @@ export async function runAgentCommand(
 
   const command = renderCommandTemplate(options.commandTemplate, mergedVars);
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    AI_PROMPT: options.prompt,
-    AI_FILE_PATH: fileVars.path,
-    AI_FILE_RELPATH: fileVars.relpath,
-    AI_FILE_DIR: fileVars.dir,
-    AI_FILE_NAME: fileVars.name,
-    AI_FILE_STEM: fileVars.stem,
-    AI_FILE_EXT: fileVars.ext
+    ...buildProcessEnv(process.env, fileVars),
+    AI_PROMPT: options.prompt
   };
 
   for (const [key, value] of Object.entries(options.extraVars ?? {})) {

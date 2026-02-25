@@ -288,6 +288,68 @@ test("refactor flow scope guard allows bounded sibling production edits when ena
   }
 });
 
+test("refactor flow scope guard blocks large non-target line loss and rolls back attempt changes", async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tsci-refactor-scope-line-loss-"));
+  const cleanup = async () => {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  };
+
+  try {
+    const mainFile = path.join(tempDir, "src/main.ts");
+    const helperFile = path.join(tempDir, "src/helper.ts");
+    const mainOriginal = 'export const main = "one two three four five six";\n';
+    const helperOriginal =
+      "// ---\n// ---\n// ---\n// ---\n// ---\nexport const helper = 2;\n";
+    await writeFile(mainFile, mainOriginal);
+    await writeFile(helperFile, helperOriginal);
+
+    assert.equal(runCommand("git", ["init"], tempDir).status, 0);
+    assert.equal(
+      runCommand("git", ["config", "user.email", "tester@example.com"], tempDir).status,
+      0
+    );
+    assert.equal(runCommand("git", ["config", "user.name", "tester"], tempDir).status, 0);
+    assert.equal(runCommand("git", ["add", "."], tempDir).status, 0);
+    assert.equal(runCommand("git", ["commit", "-m", "init"], tempDir).status, 0);
+
+    const result = runNodeScript(
+      REFACTOR_SCRIPT,
+      {
+        REPO_ROOT: tempDir,
+        TARGETS: "src",
+        EXT: ".ts",
+        IGNORE: "node_modules,dist,.git",
+        WORD_LIMIT: "4",
+        REF_MAX_ATTEMPTS: "1",
+        TEST_CMD: `${NODE_BIN} -e "process.exit(0)"`,
+        TEST_OUTPUT_LIMIT_CHARS: "20000",
+        PROCESS_DRY_RUN: "0",
+        ENFORCE_SCOPE: "1",
+        SCOPE_ALLOW_ADDITIONAL_FILES: "1",
+        SCOPE_MAX_ADDITIONAL_FILES: "1",
+        SCOPE_MAX_NON_TARGET_LINE_LOSS: "2",
+        PROMPT_BASE_FILE: path.join(TOOL_ROOT, "prompts/_base.md"),
+        REFACTOR_PROMPT_FILE: path.join(
+          TOOL_ROOT,
+          "prompts/refactor-word-limit.md"
+        ),
+        AI_AGENT_CMD: `${NODE_BIN} -e "const fs=require('fs');const p=require('path');fs.writeFileSync(process.env.AI_FILE_PATH,'export const main = 1;\\n');fs.writeFileSync(p.join(process.cwd(),'src','helper.ts'),'export const helper = 9;\\n');process.exit(0)"`
+      },
+      TOOL_ROOT
+    );
+
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /scope line-loss violation/i);
+
+    const mainAfter = await fs.readFile(mainFile, "utf8");
+    const helperAfter = await fs.readFile(helperFile, "utf8");
+    assert.equal(mainAfter, mainOriginal);
+    assert.equal(helperAfter, helperOriginal);
+  } finally {
+    await cleanup();
+  }
+});
+
 test("refactor flow scope guard blocks test edits and rolls back attempt changes", async () => {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tsci-refactor-scope-test-edit-"));
   const cleanup = async () => {

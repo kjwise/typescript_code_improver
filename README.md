@@ -89,6 +89,7 @@ These are also exposed as environment variables for each child process:
 - `INTENT_SCOPE_MAX_ADDITIONAL_FILES` default `3` (intent flow: sibling-file budget per attempt)
 - `REF_SCOPE_ALLOW_ADDITIONAL_FILES` default `1` (refactor flow: allow bounded sibling-file edits)
 - `REF_SCOPE_MAX_ADDITIONAL_FILES` default `6` (refactor flow: sibling-file budget per attempt)
+- `REF_SCOPE_MAX_NON_TARGET_LINE_LOSS` default `30` (refactor flow: allowed total line-loss across non-target sibling edits for one target file)
 - `INTENT_PROMPT_FILE` default `prompts/intent-header.md`
 - `INTENT_MAX_ATTEMPTS` default `3`
 - `INTENT_BASELINE_TESTS` default `0` (set `1` to run tests once before any edits)
@@ -170,6 +171,7 @@ Behavior:
 - Leaves each file at the last known-good content if attempts are exhausted
 - When git metadata is available and `ENFORCE_SCOPE=1`, blocks and reverts off-target edits
 - When `REF_SCOPE_ALLOW_ADDITIONAL_FILES=1`, scope guard can allow same-directory production siblings up to `REF_SCOPE_MAX_ADDITIONAL_FILES` per attempt (tests remain blocked)
+- Even when sibling edits are allowed, non-target files can only lose up to `REF_SCOPE_MAX_NON_TARGET_LINE_LOSS` total lines per target-file run; larger shrink is treated as off-target and rolled back
 - Accepted in-scope edits advance the scope baseline so multi-file runs remain valid
 - Retries per file up to `REF_MAX_ATTEMPTS`
 
