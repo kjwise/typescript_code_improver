@@ -132,6 +132,42 @@ function normalizeRelPath(filePath: string): string {
   return filePath.replaceAll(path.sep, "/");
 }
 
+const TEST_DIRECTORY_NAMES = new Set([
+  "__snapshots__",
+  "__tests__",
+  "cypress",
+  "e2e",
+  "spec",
+  "specs",
+  "test",
+  "tests"
+]);
+
+const TEST_FILE_PATTERNS: RegExp[] = [
+  /\.(test|spec|e2e|cy)\.[^.]+$/i,
+  /(^|[._-])(test|spec|e2e|cy)\.[^.]+$/i
+];
+
+export function isLikelyTestRelPath(relPath: string): boolean {
+  const normalized = normalizeRelPath(relPath);
+  const parts = normalized.split("/");
+  const fileName = parts[parts.length - 1] ?? "";
+
+  for (const segment of parts.slice(0, -1)) {
+    if (TEST_DIRECTORY_NAMES.has(segment.toLowerCase())) {
+      return true;
+    }
+  }
+
+  for (const pattern of TEST_FILE_PATTERNS) {
+    if (pattern.test(fileName)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 interface SilentCommandResult {
   exitCode: number;
   stdout: string;
@@ -217,6 +253,16 @@ export interface GitScopeGuard {
   baselineChangedPaths: Set<string>;
 }
 
+export type GitChangeSnapshot = Set<string>;
+
+export interface ScopeAllowlistOptions {
+  cwd: string;
+  targetFilePath: string;
+  extensions: string[];
+  allowAdditionalFiles: boolean;
+  maxAdditionalFiles: number;
+}
+
 export async function createGitScopeGuard(
   cwd: string
 ): Promise<GitScopeGuard | null> {
@@ -263,6 +309,90 @@ export async function detectUnauthorizedGitChanges(
   return unauthorized;
 }
 
+export async function captureGitChangeSnapshot(
+  guard: GitScopeGuard
+): Promise<GitChangeSnapshot | null> {
+  const currentChangedPaths = await captureGitChangedPaths(guard.cwd);
+  if (currentChangedPaths === null) {
+    return null;
+  }
+  return currentChangedPaths;
+}
+
+export async function detectGitChangesSinceSnapshot(
+  guard: GitScopeGuard,
+  snapshot: GitChangeSnapshot
+): Promise<string[] | null> {
+  const currentChangedPaths = await captureGitChangedPaths(guard.cwd);
+  if (currentChangedPaths === null) {
+    return null;
+  }
+
+  const changedSinceSnapshot: string[] = [];
+  for (const changedPath of currentChangedPaths) {
+    if (snapshot.has(changedPath)) {
+      continue;
+    }
+    changedSinceSnapshot.push(changedPath);
+  }
+
+  changedSinceSnapshot.sort((a, b) => a.localeCompare(b));
+  return changedSinceSnapshot;
+}
+
+export async function buildScopeAllowlistForAttempt(
+  guard: GitScopeGuard,
+  options: ScopeAllowlistOptions
+): Promise<string[] | null> {
+  const targetRelPath = normalizeRelPath(
+    path.relative(options.cwd, options.targetFilePath) ||
+      path.basename(options.targetFilePath)
+  );
+  const allowed = new Set<string>([targetRelPath]);
+
+  if (!options.allowAdditionalFiles || options.maxAdditionalFiles <= 0) {
+    return Array.from(allowed);
+  }
+
+  const currentChangedPaths = await captureGitChangedPaths(guard.cwd);
+  if (currentChangedPaths === null) {
+    return null;
+  }
+
+  const allowedExtensions = new Set(options.extensions.map((ext) => ext.toLowerCase()));
+  const targetDir = path.posix.dirname(targetRelPath);
+  const additionalCandidates: string[] = [];
+
+  for (const changedPath of currentChangedPaths) {
+    if (guard.baselineChangedPaths.has(changedPath)) {
+      continue;
+    }
+    if (changedPath === targetRelPath) {
+      continue;
+    }
+    if (path.posix.dirname(changedPath) !== targetDir) {
+      continue;
+    }
+    if (isLikelyTestRelPath(changedPath)) {
+      continue;
+    }
+    if (allowedExtensions.size > 0) {
+      const changedExt = path.posix.extname(changedPath).toLowerCase();
+      if (!allowedExtensions.has(changedExt)) {
+        continue;
+      }
+    }
+    additionalCandidates.push(changedPath);
+  }
+
+  additionalCandidates.sort((a, b) => a.localeCompare(b));
+  for (const relPath of additionalCandidates.slice(0, options.maxAdditionalFiles)) {
+    allowed.add(relPath);
+  }
+
+  return Array.from(allowed);
+}
+
 export async function restoreUnauthorizedGitChanges(
   guard: GitScopeGuard,
   unauthorizedRelPaths: string[]
@@ -279,6 +409,21 @@ export async function restoreUnauthorizedGitChanges(
     ...unauthorizedRelPaths
   ]);
   await runGitCommandSilent(guard.cwd, ["clean", "-f", "--", ...unauthorizedRelPaths]);
+}
+
+export async function restoreGitChangesSinceSnapshot(
+  guard: GitScopeGuard,
+  snapshot: GitChangeSnapshot
+): Promise<string[] | null> {
+  const changedSinceSnapshot = await detectGitChangesSinceSnapshot(guard, snapshot);
+  if (changedSinceSnapshot === null) {
+    return null;
+  }
+  if (changedSinceSnapshot.length === 0) {
+    return changedSinceSnapshot;
+  }
+  await restoreUnauthorizedGitChanges(guard, changedSinceSnapshot);
+  return changedSinceSnapshot;
 }
 
 export async function advanceGitScopeGuardBaseline(

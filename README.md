@@ -85,6 +85,10 @@ These are also exposed as environment variables for each child process:
 - `AI_AGENT_CMD` agent command template for standardized processes (default `codex exec --full-auto -m gpt-5.3-codex -c model_reasoning_effort=xhigh {prompt}`)
 - `PROCESS_DRY_RUN` default `0` for standardized processes
 - `ENFORCE_SCOPE` default `1` (when git is available, block off-target edits and auto-restore unauthorized paths)
+- `INTENT_SCOPE_ALLOW_ADDITIONAL_FILES` default `0` (intent flow: allow bounded sibling-file edits)
+- `INTENT_SCOPE_MAX_ADDITIONAL_FILES` default `3` (intent flow: sibling-file budget per attempt)
+- `REF_SCOPE_ALLOW_ADDITIONAL_FILES` default `1` (refactor flow: allow bounded sibling-file edits)
+- `REF_SCOPE_MAX_ADDITIONAL_FILES` default `6` (refactor flow: sibling-file budget per attempt)
 - `INTENT_PROMPT_FILE` default `prompts/intent-header.md`
 - `INTENT_MAX_ATTEMPTS` default `3`
 - `INTENT_BASELINE_TESTS` default `0` (set `1` to run tests once before any edits)
@@ -151,6 +155,7 @@ Safety:
 - If an AI attempt fails command execution, header validation, or tests, that attempt's file edit is rolled back before the next attempt.
 - If a file still fails after max attempts, the tool leaves the file at the last known-good content.
 - When git metadata is available and `ENFORCE_SCOPE=1`, off-target file edits are automatically reverted.
+- When `INTENT_SCOPE_ALLOW_ADDITIONAL_FILES=1`, scope guard can allow same-directory production siblings up to `INTENT_SCOPE_MAX_ADDITIONAL_FILES` per attempt (tests remain blocked).
 
 ## Standardized process: deterministic word-limit refactor
 
@@ -164,6 +169,7 @@ Behavior:
 - Rolls back per-attempt file edits when AI command/tests/drift checks fail
 - Leaves each file at the last known-good content if attempts are exhausted
 - When git metadata is available and `ENFORCE_SCOPE=1`, blocks and reverts off-target edits
+- When `REF_SCOPE_ALLOW_ADDITIONAL_FILES=1`, scope guard can allow same-directory production siblings up to `REF_SCOPE_MAX_ADDITIONAL_FILES` per attempt (tests remain blocked)
 - Accepted in-scope edits advance the scope baseline so multi-file runs remain valid
 - Retries per file up to `REF_MAX_ATTEMPTS`
 

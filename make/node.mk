@@ -36,6 +36,8 @@ validate: test
 	INTENT_MAX_ATTEMPTS="1" \
 	INTENT_BASELINE_TESTS="0" \
 	ENFORCE_SCOPE="1" \
+	SCOPE_ALLOW_ADDITIONAL_FILES="0" \
+	SCOPE_MAX_ADDITIONAL_FILES="3" \
 	PROCESS_DRY_RUN="1" \
 	$(NPM) run process:intent-headers --silent
 	REPO_ROOT="$(CURDIR)" \
@@ -50,6 +52,8 @@ validate: test
 	PROMPT_BASE_FILE="$(CURDIR)/prompts/_base.md" \
 	REFACTOR_PROMPT_FILE="$(CURDIR)/prompts/refactor-word-limit.md" \
 	ENFORCE_SCOPE="1" \
+	SCOPE_ALLOW_ADDITIONAL_FILES="1" \
+	SCOPE_MAX_ADDITIONAL_FILES="6" \
 	PROCESS_DRY_RUN="1" \
 	$(NPM) run process:refactor-word-limit --silent
 

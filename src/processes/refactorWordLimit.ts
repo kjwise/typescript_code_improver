@@ -10,6 +10,8 @@ import { discoverFilesWithReport } from "../discover";
 import { buildTemplateVars } from "../template";
 import {
   advanceGitScopeGuardBaseline,
+  buildScopeAllowlistForAttempt,
+  captureGitChangeSnapshot,
   countWordsInFile,
   createGitScopeGuard,
   detectUnauthorizedGitChanges,
@@ -23,7 +25,7 @@ import {
   renderPromptTemplate,
   resolveTraversalOptions,
   resolveRepoCwd,
-  restoreUnauthorizedGitChanges,
+  restoreGitChangesSinceSnapshot,
   runAgentCommand,
   runShellCommand,
   runShellCommandCapture
@@ -47,6 +49,8 @@ interface RefactorOptions {
   dryRun: boolean;
   testOutputLimitChars: number;
   enforceScope: boolean;
+  scopeAllowAdditionalFiles: boolean;
+  scopeMaxAdditionalFiles: number;
 }
 
 interface TestBaseline {
@@ -88,17 +92,33 @@ async function restoreFileIfChanged(
   await restoreFileContent(filePath, previousContent);
 }
 
+async function rollbackAttemptChanges(
+  scopeGuard: GitScopeGuard | null,
+  attemptScopeSnapshot: Set<string> | null,
+  filePath: string,
+  previousContent: string
+): Promise<void> {
+  if (scopeGuard !== null && attemptScopeSnapshot !== null) {
+    const restored = await restoreGitChangesSinceSnapshot(
+      scopeGuard,
+      attemptScopeSnapshot
+    );
+    if (restored !== null) {
+      return;
+    }
+    process.stderr.write(
+      "[warn] git rollback failed; restoring target file only for this attempt\n"
+    );
+  }
+  await restoreFileIfChanged(filePath, previousContent);
+}
+
 function hasTestDrift(drift: TestDrift): boolean {
   return drift.added.length > 0 || drift.removed.length > 0 || drift.modified.length > 0;
 }
 
 function sortByPath(values: string[]): string[] {
   return values.slice().sort((a, b) => a.localeCompare(b));
-}
-
-function toRelPath(cwd: string, filePath: string): string {
-  const relPath = path.relative(cwd, filePath) || path.basename(filePath);
-  return relPath.replaceAll(path.sep, "/");
 }
 
 async function loadOptions(env: NodeJS.ProcessEnv): Promise<RefactorOptions> {
@@ -134,7 +154,9 @@ async function loadOptions(env: NodeJS.ProcessEnv): Promise<RefactorOptions> {
     agentCommand: env.AI_AGENT_CMD ?? "",
     dryRun: parseBoolean(env.PROCESS_DRY_RUN, false),
     testOutputLimitChars,
-    enforceScope: parseBoolean(env.ENFORCE_SCOPE, true)
+    enforceScope: parseBoolean(env.ENFORCE_SCOPE, true),
+    scopeAllowAdditionalFiles: parseBoolean(env.SCOPE_ALLOW_ADDITIONAL_FILES, false),
+    scopeMaxAdditionalFiles: parsePositiveInt(env.SCOPE_MAX_ADDITIONAL_FILES, 3)
   };
 }
 
@@ -320,6 +342,13 @@ async function processCandidate(
       bestKnownGoodContent = beforeContent;
       return true;
     }
+    const attemptScopeSnapshot =
+      scopeGuard === null ? null : await captureGitChangeSnapshot(scopeGuard);
+    if (scopeGuard !== null && attemptScopeSnapshot === null) {
+      process.stderr.write(
+        "[warn] git scope snapshot failed; rollback will be target-file only for this attempt\n"
+      );
+    }
 
     const vars = buildTemplateVars(candidate.filePath, options.cwd);
     const prompt = renderPromptTemplate(options.promptTemplate, {
@@ -360,32 +389,55 @@ async function processCandidate(
       process.stderr.write(`[warn] AI command failed with exit code ${agentExitCode}\n`);
       lastTestExitCode = `agent-${agentExitCode}`;
       lastTestOutput = "AI command failed before validation checks.";
-      await restoreFileIfChanged(candidate.filePath, beforeContent);
+      await rollbackAttemptChanges(
+        scopeGuard,
+        attemptScopeSnapshot,
+        candidate.filePath,
+        beforeContent
+      );
       continue;
     }
 
     if (scopeGuard !== null) {
-      const unauthorized = await detectUnauthorizedGitChanges(scopeGuard, [
-        toRelPath(options.cwd, candidate.filePath)
-      ]);
-      if (unauthorized === null) {
+      const allowedRelPaths = await buildScopeAllowlistForAttempt(scopeGuard, {
+        cwd: options.cwd,
+        targetFilePath: candidate.filePath,
+        extensions: options.extensions,
+        allowAdditionalFiles: options.scopeAllowAdditionalFiles,
+        maxAdditionalFiles: options.scopeMaxAdditionalFiles
+      });
+      if (allowedRelPaths === null) {
         process.stderr.write(
           "[warn] git scope check failed; preserving existing behavior for this attempt\n"
         );
-      } else if (unauthorized.length > 0) {
-        process.stderr.write(
-          `[warn] scope violation: AI changed files outside target (${relPath}); restoring\n`
+      } else {
+        const unauthorized = await detectUnauthorizedGitChanges(
+          scopeGuard,
+          allowedRelPaths
         );
-        for (const unauthorizedPath of unauthorized) {
-          process.stderr.write(`  unauthorized: ${unauthorizedPath}\n`);
+        if (unauthorized === null) {
+          process.stderr.write(
+            "[warn] git scope check failed; preserving existing behavior for this attempt\n"
+          );
+        } else if (unauthorized.length > 0) {
+          process.stderr.write(
+            `[warn] scope violation: AI changed files outside target (${relPath}); restoring\n`
+          );
+          for (const unauthorizedPath of unauthorized) {
+            process.stderr.write(`  unauthorized: ${unauthorizedPath}\n`);
+          }
+          lastTestExitCode = "scope-violation";
+          lastTestOutput = ["Unauthorized file changes were reverted:", ...unauthorized].join(
+            "\n"
+          );
+          await rollbackAttemptChanges(
+            scopeGuard,
+            attemptScopeSnapshot,
+            candidate.filePath,
+            beforeContent
+          );
+          continue;
         }
-        await restoreUnauthorizedGitChanges(scopeGuard, unauthorized);
-        lastTestExitCode = "scope-violation";
-        lastTestOutput = ["Unauthorized file changes were reverted:", ...unauthorized].join(
-          "\n"
-        );
-        await restoreFileIfChanged(candidate.filePath, beforeContent);
-        continue;
       }
     }
 
@@ -394,7 +446,12 @@ async function processCandidate(
       process.stderr.write(`[warn] target file became unreadable after edit: ${relPath}\n`);
       lastTestExitCode = "unreadable";
       lastTestOutput = "Target file became unreadable after edit.";
-      await restoreFileIfChanged(candidate.filePath, beforeContent);
+      await rollbackAttemptChanges(
+        scopeGuard,
+        attemptScopeSnapshot,
+        candidate.filePath,
+        beforeContent
+      );
       continue;
     }
     const afterCount = deterministicWordCount(afterContent);
@@ -406,7 +463,12 @@ async function processCandidate(
       await restoreTestsToBaseline(baseline, drift);
       lastTestExitCode = "test-drift";
       lastTestOutput = "AI modified test files; baseline was restored.";
-      await restoreFileIfChanged(candidate.filePath, beforeContent);
+      await rollbackAttemptChanges(
+        scopeGuard,
+        attemptScopeSnapshot,
+        candidate.filePath,
+        beforeContent
+      );
       continue;
     }
 
@@ -418,7 +480,12 @@ async function processCandidate(
         );
         lastTestExitCode = String(tests.exitCode);
         lastTestOutput = tests.output;
-        await restoreFileIfChanged(candidate.filePath, beforeContent);
+        await rollbackAttemptChanges(
+          scopeGuard,
+          attemptScopeSnapshot,
+          candidate.filePath,
+          beforeContent
+        );
         continue;
       }
     } else {
