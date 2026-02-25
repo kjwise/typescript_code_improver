@@ -17,6 +17,7 @@
     "process": "npm run build --silent && node dist/index.js",
     "process:intent-headers": "npm run build --silent && node dist/processes/intentHeadersGated.js",
     "process:refactor-word-limit": "npm run build --silent && node dist/processes/refactorWordLimit.js",
+    "process:increase-coverage": "npm run build --silent && node dist/processes/increaseCoverage.js",
     "clean": "rm -rf dist"
   },
   "devDependencies": {

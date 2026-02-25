@@ -3,7 +3,9 @@ import { buildTemplateVars } from "../template";
 import {
   buildScopeAllowlistForAttempt,
   captureGitChangeSnapshot,
+  commitGitPaths,
   deterministicWordCount,
+  detectGitChangesSinceSnapshot,
   detectUnauthorizedGitChanges,
   GitScopeGuard,
   renderPromptTemplate,
@@ -173,8 +175,9 @@ export async function processCandidate(
       continue;
     }
 
+    let allowedRelPaths: string[] | null = null;
     if (scopeGuard !== null) {
-      const allowedRelPaths = await buildScopeAllowlistForAttempt(scopeGuard, {
+      allowedRelPaths = await buildScopeAllowlistForAttempt(scopeGuard, {
         cwd: options.cwd,
         targetFilePath: candidate.filePath,
         extensions: options.extensions,
@@ -301,6 +304,99 @@ export async function processCandidate(
     bestKnownGoodContent = afterContent;
 
     if (afterCount <= options.wordLimit) {
+      if (options.autoCommitPerFile && fileWasEdited) {
+        if (scopeGuard === null || attemptScopeSnapshot === null) {
+          process.stderr.write(
+            `[warn] auto-commit requires git snapshot data; restoring ${relPath}\n`
+          );
+          await rollbackAttemptChanges(
+            scopeGuard,
+            attemptScopeSnapshot,
+            candidate.filePath,
+            beforeContent
+          );
+          return false;
+        }
+
+        const changedSinceSnapshot = await detectGitChangesSinceSnapshot(
+          scopeGuard,
+          attemptScopeSnapshot
+        );
+        if (changedSinceSnapshot === null) {
+          process.stderr.write(
+            `[warn] auto-commit failed to detect changed paths; restoring ${relPath}\n`
+          );
+          await rollbackAttemptChanges(
+            scopeGuard,
+            attemptScopeSnapshot,
+            candidate.filePath,
+            beforeContent
+          );
+          return false;
+        }
+
+        const allowedSet = new Set(
+          (allowedRelPaths ?? [targetRelPath]).map((value) => normalizeRelPath(value))
+        );
+        const commitPaths = changedSinceSnapshot
+          .map((value) => normalizeRelPath(value))
+          .filter((value) => allowedSet.has(value));
+        const unexpectedChangedPaths = changedSinceSnapshot.filter(
+          (value) => !allowedSet.has(normalizeRelPath(value))
+        );
+
+        if (unexpectedChangedPaths.length > 0) {
+          process.stderr.write(
+            `[warn] auto-commit saw out-of-scope paths; restoring ${relPath}\n`
+          );
+          for (const unexpectedPath of unexpectedChangedPaths) {
+            process.stderr.write(`  unexpected: ${unexpectedPath}\n`);
+          }
+          await rollbackAttemptChanges(
+            scopeGuard,
+            attemptScopeSnapshot,
+            candidate.filePath,
+            beforeContent
+          );
+          return false;
+        }
+
+        if (commitPaths.length === 0) {
+          process.stderr.write(
+            `[warn] auto-commit found no stageable paths for ${relPath}; restoring attempt\n`
+          );
+          await rollbackAttemptChanges(
+            scopeGuard,
+            attemptScopeSnapshot,
+            candidate.filePath,
+            beforeContent
+          );
+          return false;
+        }
+
+        const commitMessage = `refactor(word-limit): ${relPath} ${beforeCount}->${afterCount}`;
+        const commitResult = await commitGitPaths(options.cwd, commitPaths, commitMessage);
+        if (commitResult.exitCode !== 0) {
+          process.stderr.write(
+            `[warn] auto-commit failed for ${relPath}; restoring attempt\n`
+          );
+          if (commitResult.stdout.trim()) {
+            process.stderr.write(`${commitResult.stdout.trim()}\n`);
+          }
+          if (commitResult.stderr.trim()) {
+            process.stderr.write(`${commitResult.stderr.trim()}\n`);
+          }
+          await rollbackAttemptChanges(
+            scopeGuard,
+            attemptScopeSnapshot,
+            candidate.filePath,
+            beforeContent
+          );
+          return false;
+        }
+        process.stdout.write(`[commit] ${commitMessage}\n`);
+      }
+
       process.stdout.write(`[ok] ${relPath} reduced to ${afterCount} words\n`);
       return true;
     }

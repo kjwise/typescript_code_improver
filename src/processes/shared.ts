@@ -5,6 +5,7 @@ export {
   advanceGitScopeGuardBaseline,
   buildScopeAllowlistForAttempt,
   captureGitChangeSnapshot,
+  commitGitPaths,
   createGitScopeGuard,
   detectGitChangesSinceSnapshot,
   detectUnauthorizedGitChanges,
@@ -13,10 +14,11 @@ export {
 } from "./sharedGitScope";
 export type {
   GitChangeSnapshot,
+  GitCommitResult,
   GitScopeGuard,
   ScopeAllowlistOptions
 } from "./sharedGitScope";
-export { isLikelyTestRelPath } from "./sharedPathFilters";
+export { isLikelyTestRelPath, normalizeRelPath } from "./sharedPathFilters";
 export {
   runAgentCommand,
   runShellCommand,

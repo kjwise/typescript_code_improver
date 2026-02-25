@@ -56,6 +56,23 @@ validate: test
 	SCOPE_MAX_ADDITIONAL_FILES="6" \
 	PROCESS_DRY_RUN="1" \
 	$(NPM) run process:refactor-word-limit --silent
+	REPO_ROOT="$(CURDIR)" \
+	TARGETS="src" \
+	EXT=".ts" \
+	IGNORE="node_modules,dist,.git" \
+	FAIL_FAST="1" \
+	COV_MAX_ATTEMPTS="1" \
+	COVERAGE_CMD="true" \
+	COVERAGE_SUMMARY_FILE="coverage/coverage-summary.json" \
+	COVERAGE_TARGET_PCT="1" \
+	COVERAGE_MIN_DELTA="0.1" \
+	COV_SCOPE_MAX_TEST_FILES="12" \
+	COVERAGE_OUTPUT_LIMIT_CHARS="20000" \
+	AI_AGENT_CMD="echo {prompt}" \
+	COVERAGE_PROMPT_FILE="$(CURDIR)/prompts/increase-coverage.md" \
+	ENFORCE_SCOPE="1" \
+	PROCESS_DRY_RUN="1" \
+	$(NPM) run process:increase-coverage --silent
 
 clean:
 	$(NPM) run clean

@@ -17,6 +17,8 @@ INTENT_SCOPE_MAX_ADDITIONAL_FILES ?= 3
 REF_SCOPE_ALLOW_ADDITIONAL_FILES ?= 1
 REF_SCOPE_MAX_ADDITIONAL_FILES ?= 6
 REF_SCOPE_MAX_NON_TARGET_LINE_LOSS ?= 30
+AUTO_COMMIT_PER_FILE ?= 0
+PRE_REFACTOR_DEAD_CODE ?= off
 
 PROMPT_BASE_FILE ?= $(TOOL_ROOT)/prompts/_base.md
 INTENT_PROMPT_FILE ?= $(TOOL_ROOT)/prompts/intent-header.md
@@ -29,7 +31,16 @@ TEST_CMD ?= make test
 REFACTOR_PROMPT_FILE ?= $(TOOL_ROOT)/prompts/refactor-word-limit.md
 TEST_OUTPUT_LIMIT_CHARS ?= 20000
 
-.PHONY: intent-headers intent-headers-dry-run refactor-word-limit refactor-word-limit-dry-run
+COVERAGE_CMD ?= make test
+COVERAGE_SUMMARY_FILE ?= coverage/coverage-summary.json
+COV_MAX_ATTEMPTS ?= 4
+COVERAGE_TARGET_PCT ?= 100
+COVERAGE_MIN_DELTA ?= 0.1
+COV_SCOPE_MAX_TEST_FILES ?= 12
+COVERAGE_PROMPT_FILE ?= $(TOOL_ROOT)/prompts/increase-coverage.md
+COVERAGE_OUTPUT_LIMIT_CHARS ?= 20000
+
+.PHONY: intent-headers intent-headers-dry-run refactor-word-limit refactor-word-limit-dry-run increase-coverage increase-coverage-dry-run
 
 intent-headers:
 	REPO_ROOT="$(REPO)" \
@@ -69,8 +80,33 @@ refactor-word-limit:
 	SCOPE_ALLOW_ADDITIONAL_FILES="$(REF_SCOPE_ALLOW_ADDITIONAL_FILES)" \
 	SCOPE_MAX_ADDITIONAL_FILES="$(REF_SCOPE_MAX_ADDITIONAL_FILES)" \
 	SCOPE_MAX_NON_TARGET_LINE_LOSS="$(REF_SCOPE_MAX_NON_TARGET_LINE_LOSS)" \
+	AUTO_COMMIT_PER_FILE="$(AUTO_COMMIT_PER_FILE)" \
+	PRE_REFACTOR_DEAD_CODE="$(PRE_REFACTOR_DEAD_CODE)" \
 	PROCESS_DRY_RUN="$(PROCESS_DRY_RUN)" \
 	$(NPM) run process:refactor-word-limit --silent
 
 refactor-word-limit-dry-run:
 	$(MAKE) refactor-word-limit PROCESS_DRY_RUN=1
+
+increase-coverage:
+	REPO_ROOT="$(REPO)" \
+	TARGETS="$(TARGETS)" \
+	EXT="$(EXT)" \
+	IGNORE="$(IGNORE)" \
+	FAIL_FAST="$(FAIL_FAST)" \
+	COV_MAX_ATTEMPTS="$(COV_MAX_ATTEMPTS)" \
+	COVERAGE_CMD="$(COVERAGE_CMD)" \
+	COVERAGE_SUMMARY_FILE="$(COVERAGE_SUMMARY_FILE)" \
+	COVERAGE_TARGET_PCT="$(COVERAGE_TARGET_PCT)" \
+	COVERAGE_MIN_DELTA="$(COVERAGE_MIN_DELTA)" \
+	COV_SCOPE_MAX_TEST_FILES="$(COV_SCOPE_MAX_TEST_FILES)" \
+	COVERAGE_OUTPUT_LIMIT_CHARS="$(COVERAGE_OUTPUT_LIMIT_CHARS)" \
+	AI_AGENT_CMD="$(AI_AGENT_CMD)" \
+	PROMPT_BASE_FILE="$(PROMPT_BASE_FILE)" \
+	COVERAGE_PROMPT_FILE="$(COVERAGE_PROMPT_FILE)" \
+	ENFORCE_SCOPE="$(ENFORCE_SCOPE)" \
+	PROCESS_DRY_RUN="$(PROCESS_DRY_RUN)" \
+	$(NPM) run process:increase-coverage --silent
+
+increase-coverage-dry-run:
+	$(MAKE) increase-coverage PROCESS_DRY_RUN=1

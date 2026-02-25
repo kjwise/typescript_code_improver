@@ -7,6 +7,7 @@ import {
   resolveRepoCwd,
   resolveTraversalOptions
 } from "./shared";
+import { parsePreRefactorDeadCodeMode } from "./refactorWordLimitDeadCode";
 import { RefactorOptions } from "./refactorWordLimitTypes";
 
 const DEFAULT_PROMPT_FILE = "prompts/refactor-word-limit.md";
@@ -35,6 +36,8 @@ export async function loadOptions(env: NodeJS.ProcessEnv): Promise<RefactorOptio
     : path.resolve(toolRoot, DEFAULT_PROMPT_FILE);
 
   const promptTemplate = await loadPromptTemplateFromFile(promptPath, cwd, env);
+  const autoCommitPerFile = parseBoolean(env.AUTO_COMMIT_PER_FILE, false);
+  const enforceScope = parseBoolean(env.ENFORCE_SCOPE, true);
 
   return {
     cwd,
@@ -48,12 +51,14 @@ export async function loadOptions(env: NodeJS.ProcessEnv): Promise<RefactorOptio
     agentCommand: env.AI_AGENT_CMD ?? "",
     dryRun: parseBoolean(env.PROCESS_DRY_RUN, false),
     testOutputLimitChars,
-    enforceScope: parseBoolean(env.ENFORCE_SCOPE, true),
+    enforceScope,
     scopeAllowAdditionalFiles: parseBoolean(env.SCOPE_ALLOW_ADDITIONAL_FILES, false),
     scopeMaxAdditionalFiles: parsePositiveInt(env.SCOPE_MAX_ADDITIONAL_FILES, 3),
     scopeMaxNonTargetLineLoss: parsePositiveInt(
       env.SCOPE_MAX_NON_TARGET_LINE_LOSS,
       DEFAULT_SCOPE_MAX_NON_TARGET_LINE_LOSS
-    )
+    ),
+    autoCommitPerFile,
+    preRefactorDeadCodeMode: parsePreRefactorDeadCodeMode(env.PRE_REFACTOR_DEAD_CODE)
   };
 }

@@ -15,6 +15,12 @@ async function runGitCommandSilent(
   return runCommandCapture("git", { cwd, args });
 }
 
+export interface GitCommitResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
 async function captureGitChangedPaths(cwd: string): Promise<Set<string> | null> {
   const result = await runGitCommandSilent(cwd, [
     "-c",
@@ -204,4 +210,24 @@ export async function advanceGitScopeGuardBaseline(
   }
   guard.baselineChangedPaths = currentChangedPaths;
   return true;
+}
+
+export async function commitGitPaths(
+  cwd: string,
+  relPaths: string[],
+  message: string
+): Promise<GitCommitResult> {
+  const paths = Array.from(new Set(relPaths.map((value) => normalizeRelPath(value))))
+    .filter(Boolean)
+    .sort((a, b) => a.localeCompare(b));
+  if (paths.length === 0) {
+    return { exitCode: 0, stdout: "", stderr: "" };
+  }
+
+  const addResult = await runGitCommandSilent(cwd, ["add", "--", ...paths]);
+  if (addResult.exitCode !== 0) {
+    return addResult;
+  }
+
+  return runGitCommandSilent(cwd, ["commit", "-m", message, "--", ...paths]);
 }

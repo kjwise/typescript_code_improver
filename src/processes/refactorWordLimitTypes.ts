@@ -1,3 +1,5 @@
+import { PreRefactorDeadCodeMode } from "./refactorWordLimitDeadCode";
+
 export interface RefactorOptions {
   cwd: string;
   targets: string[];
@@ -14,6 +16,8 @@ export interface RefactorOptions {
   scopeAllowAdditionalFiles: boolean;
   scopeMaxAdditionalFiles: number;
   scopeMaxNonTargetLineLoss: number;
+  autoCommitPerFile: boolean;
+  preRefactorDeadCodeMode: PreRefactorDeadCodeMode;
 }
 
 export interface TestBaseline {

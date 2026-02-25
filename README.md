@@ -10,6 +10,7 @@ Make-driven scaffolding for iterating over TypeScript/Node codebases and running
 - Excludes test files/directories by default so AI edits only touch production code.
 - Can list the exact test-file set that default mode skips.
 - Includes standardized process targets for intent headers and word-limit refactors.
+- Includes standardized process targets for intent headers, word-limit refactors, and coverage-increase loops.
 - Runs an AI CLI command template once per file.
 - Supports dry-run, concurrency, and fail-fast modes.
 
@@ -70,6 +71,8 @@ These are also exposed as environment variables for each child process:
 - `make intent-headers-dry-run`
 - `make refactor-word-limit`
 - `make refactor-word-limit-dry-run`
+- `make increase-coverage`
+- `make increase-coverage-dry-run`
 - `make clean`
 
 ## Variables for `make run`
@@ -90,6 +93,8 @@ These are also exposed as environment variables for each child process:
 - `REF_SCOPE_ALLOW_ADDITIONAL_FILES` default `1` (refactor flow: allow bounded sibling-file edits)
 - `REF_SCOPE_MAX_ADDITIONAL_FILES` default `6` (refactor flow: sibling-file budget per attempt)
 - `REF_SCOPE_MAX_NON_TARGET_LINE_LOSS` default `30` (refactor flow: allowed total line-loss across non-target sibling edits for one target file)
+- `AUTO_COMMIT_PER_FILE` default `0` (refactor flow: when `1`, commit each successful target-file refactor immediately)
+- `PRE_REFACTOR_DEAD_CODE` default `off` (refactor flow: set `safe` to run deterministic dead-code cleanup before refactor attempts)
 - `INTENT_PROMPT_FILE` default `prompts/intent-header.md`
 - `INTENT_MAX_ATTEMPTS` default `3`
 - `INTENT_BASELINE_TESTS` default `0` (set `1` to run tests once before any edits)
@@ -99,6 +104,14 @@ These are also exposed as environment variables for each child process:
 - `TEST_CMD` default `make test`
 - `TEST_OUTPUT_LIMIT_CHARS` default `20000`
 - `REFACTOR_PROMPT_FILE` default `prompts/refactor-word-limit.md`
+- `COVERAGE_CMD` default `make test` (must emit coverage summary JSON)
+- `COVERAGE_SUMMARY_FILE` default `coverage/coverage-summary.json`
+- `COV_MAX_ATTEMPTS` default `4`
+- `COVERAGE_TARGET_PCT` default `100`
+- `COVERAGE_MIN_DELTA` default `0.1`
+- `COV_SCOPE_MAX_TEST_FILES` default `12` (max test files touched per attempt)
+- `COVERAGE_PROMPT_FILE` default `prompts/increase-coverage.md`
+- `COVERAGE_OUTPUT_LIMIT_CHARS` default `20000`
 
 ## Direct CLI usage
 
@@ -173,6 +186,8 @@ Behavior:
 - When `REF_SCOPE_ALLOW_ADDITIONAL_FILES=1`, scope guard can allow same-directory production siblings up to `REF_SCOPE_MAX_ADDITIONAL_FILES` per attempt (tests remain blocked)
 - Even when sibling edits are allowed, non-target files can only lose up to `REF_SCOPE_MAX_NON_TARGET_LINE_LOSS` total lines per target-file run; larger shrink is treated as off-target and rolled back
 - Accepted in-scope edits advance the scope baseline so multi-file runs remain valid
+- When `PRE_REFACTOR_DEAD_CODE=safe`, a deterministic TypeScript dead-code prepass runs first (unused imports + safe unused local declarations), then validates, and enforces idempotence (a second preview pass must produce no edits)
+- When `AUTO_COMMIT_PER_FILE=1`, each successful refactor attempt auto-commits only that attempt's in-scope changed paths using a deterministic message (`refactor(word-limit): <relpath> <before>-><after>`)
 - Retries per file up to `REF_MAX_ATTEMPTS`
 
 Validate the tooling itself:
@@ -193,6 +208,40 @@ make refactor-word-limit \
   REF_MAX_ATTEMPTS=5 \
   TEST_CMD='make test' \
   AI_AGENT_CMD='codex exec --full-auto -m gpt-5.3-codex -c model_reasoning_effort=xhigh {prompt}'
+```
+
+## Standardized process: increase coverage (tests-only edits)
+
+Goal: improve production-file line coverage for selected targets by editing test files only.
+
+Behavior:
+- Selects production files under `TARGETS` that are below `COVERAGE_TARGET_PCT`
+- Runs iterative per-file AI attempts (`COV_MAX_ATTEMPTS`)
+- Allows only test-file edits (`*.test.*`, `*.spec.*`, `test/**`, `tests/**`, `__tests__/**`, etc.)
+- Blocks and rolls back any non-test edit attempt
+- Runs `COVERAGE_CMD` after each attempt and reads `COVERAGE_SUMMARY_FILE`
+- Accepts an attempt only when target-file coverage increases by at least `COVERAGE_MIN_DELTA`
+- Rolls back attempts that fail coverage checks or do not improve enough
+
+Example:
+
+```bash
+make increase-coverage \
+  REPO='.' \
+  TARGETS='src' \
+  EXT='.ts,.tsx' \
+  COVERAGE_CMD='npm test -- --coverage --coverageReporters=json-summary' \
+  COVERAGE_SUMMARY_FILE='coverage/coverage-summary.json' \
+  COVERAGE_TARGET_PCT=95 \
+  COV_MAX_ATTEMPTS=4 \
+  COVERAGE_MIN_DELTA=0.5 \
+  AI_AGENT_CMD='codex exec --full-auto -m gpt-5.3-codex -c model_reasoning_effort=xhigh {prompt}'
+```
+
+Dry-run:
+
+```bash
+make increase-coverage-dry-run TARGETS='src'
 ```
 
 ## Running Against Another Repo
