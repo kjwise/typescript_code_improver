@@ -1,3 +1,9 @@
+/**
+ * Intent: Keep gated intent-header runs from leaving test-file drift in the working tree.
+ * Purpose: Provides file-state helpers to snapshot test files and restore changed/missing files after an attempt.
+ * Mappings: `testFiles` -> `Map<filePath, baselineContent>` via `createTestBaseline`; `{ options, baseline }` -> `restoreChangedTests` boolean using `discoverFilesWithReport`, `readFileText`, and `fs`.
+ * Side effects: Reads/writes/removes files on disk, creates parent directories, and writes a warning to `process.stderr` when restoration is needed.
+ */
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { discoverFilesWithReport } from "../discover";

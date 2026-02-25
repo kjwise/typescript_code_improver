@@ -1,3 +1,10 @@
+/*
+ * Intent: Preserve per-attempt file safety during iterative refactors so failed attempts can be rolled back.
+ * Purpose: Implements read/restore helpers, sibling baseline capture, and non-target line-loss checks.
+ * Mappings: `safeReadFile`/`restoreFileIfChanged`/`rollbackAttemptChanges` map file path + prior content -> restored state; `detectNonTargetLineLossViolation` maps `{allowedRelPaths, baseline}` -> `NonTargetLineLossViolation | null` via `readFileText`, `restoreGitChangesSinceSnapshot`, and `node:fs`.
+ * Side effects: Reads and writes files (`fs.readdir`, `fs.writeFile`, `readFileText`) and emits rollback warnings to `process.stderr`.
+ */
+
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import {

@@ -1,3 +1,9 @@
+/**
+ * Intent: Centralize normalization of increase-coverage process configuration from environment variables.
+ * Purpose: Build a validated `IncreaseCoverageOptions` object for `loadIncreaseCoverageOptions`.
+ * Mappings: `env` + defaults -> `{ cwd, targets, extensions, failFast, maxAttempts, coverage* }` via `resolveTraversalOptions`, `resolveRepoCwd`, and `loadPromptTemplateFromFile`.
+ * Side effects: May call `process.chdir(repoCwd)` and reads the prompt template file from disk.
+ */
 import path from "node:path";
 import {
   getToolRoot,

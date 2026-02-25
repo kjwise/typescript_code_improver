@@ -1,3 +1,10 @@
+/**
+ * Intent: Centralize shared subprocess execution utilities used by process workflows.
+ * Purpose: Expose command runners for inherited/captured shell execution and agent-command templating.
+ * Mappings: `runCommandCapture(command, options)` -> `{ exitCode, stdout, stderr }`; `runShellCommandCapture(...)` -> `{ exitCode, stdout, stderr, combined }`.
+ * Mappings: `RunAgentCommandOptions` (`commandTemplate`, `cwd`, `filePath`, `prompt`, `extraVars`) -> rendered command/env via `buildTemplateVars`, `renderCommandTemplate`, and `buildProcessEnv`, then exit code.
+ * Side effects: Spawns child processes via `spawn`, writes passthrough/dry-run output to `process.stdout`/`process.stderr`, and reads `process.env`.
+ */
 import { spawn } from "node:child_process";
 import path from "node:path";
 import {

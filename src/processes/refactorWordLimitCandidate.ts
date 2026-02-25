@@ -1,20 +1,18 @@
+/**
+ * Intent: Execute one guarded word-limit refactor loop for a single candidate source file.
+ * Purpose: Repeats AI-assisted edits until the file meets `options.wordLimit` and validation gates pass, or attempts are exhausted.
+ * Mappings: (`CandidateFile`, `RefactorOptions`, `TestBaseline`, `GitScopeGuard|null`) -> `Promise<boolean>` via `processCandidate`; key deps: `runAgentCommand`, `runTestsCapture`, and `validateScopeChanges`.
+ * Side effects: Reads/writes candidate file content, may rollback git-scoped edits, restores test drift, runs external commands, and logs status to stdout/stderr.
+ */
 import path from "node:path";
-import { buildTemplateVars } from "../template";
 import {
-  buildScopeAllowlistForAttempt,
   captureGitChangeSnapshot,
-  commitGitPaths,
   deterministicWordCount,
-  detectGitChangesSinceSnapshot,
-  detectUnauthorizedGitChanges,
   GitScopeGuard,
-  renderPromptTemplate,
-  runAgentCommand,
-  runShellCommandCapture
+  runAgentCommand
 } from "./shared";
 import {
   captureSiblingScopeBaseline,
-  detectNonTargetLineLossViolation,
   normalizeRelPath,
   rollbackAttemptChanges,
   safeReadFile,
@@ -31,20 +29,14 @@ import {
   RefactorOptions,
   TestBaseline
 } from "./refactorWordLimitTypes";
-
-async function runTestsCapture(
-  options: RefactorOptions
-): Promise<{ exitCode: number; output: string }> {
-  process.stdout.write(`[tests] ${options.testCommand}\n`);
-  const result = await runShellCommandCapture(
-    options.testCommand,
-    options.cwd,
-    process.env,
-    options.dryRun,
-    options.testOutputLimitChars
-  );
-  return { exitCode: result.exitCode, output: result.combined };
-}
+import {
+  buildWordLimitExtraVars,
+  buildWordLimitPrompt,
+  runDryRunCandidate,
+  runTestsCapture
+} from "./refactorWordLimitCandidateHelpers";
+import { maybeAutoCommitAttempt } from "./refactorWordLimitCandidateAutoCommit";
+import { validateScopeChanges } from "./refactorWordLimitCandidateScope";
 
 export async function processCandidate(
   candidate: CandidateFile,
@@ -55,40 +47,7 @@ export async function processCandidate(
   const relPath = path.relative(options.cwd, candidate.filePath) || candidate.filePath;
 
   if (options.dryRun) {
-    const vars = buildTemplateVars(candidate.filePath, options.cwd);
-    const prompt = renderPromptTemplate(options.promptTemplate, {
-      FILE_PATH: vars.path,
-      FILE_RELPATH: vars.relpath,
-      FILE_DIR: vars.dir,
-      FILE_NAME: vars.name,
-      FILE_STEM: vars.stem,
-      FILE_EXT: vars.ext,
-      WORD_LIMIT: String(options.wordLimit),
-      CURRENT_WORD_COUNT: String(candidate.wordCount),
-      ATTEMPT: "1",
-      MAX_ATTEMPTS: String(options.maxAttempts),
-      TEST_CMD: options.testCommand,
-      TEST_EXIT_CODE: "",
-      TEST_OUTPUT: ""
-    });
-
-    process.stdout.write(
-      `[dry-run] would refactor ${relPath} (${candidate.wordCount} -> <=${options.wordLimit})\n`
-    );
-
-    await runAgentCommand({
-      commandTemplate: options.agentCommand || "echo {prompt}",
-      cwd: options.cwd,
-      filePath: candidate.filePath,
-      prompt,
-      dryRun: true,
-      extraVars: {
-        word_count: String(candidate.wordCount),
-        word_limit: String(options.wordLimit),
-        attempt: "1",
-        max_attempts: String(options.maxAttempts)
-      }
-    });
+    await runDryRunCandidate(candidate, options, relPath);
     return true;
   }
 
@@ -127,21 +86,14 @@ export async function processCandidate(
       );
     }
 
-    const vars = buildTemplateVars(candidate.filePath, options.cwd);
-    const prompt = renderPromptTemplate(options.promptTemplate, {
-      FILE_PATH: vars.path,
-      FILE_RELPATH: vars.relpath,
-      FILE_DIR: vars.dir,
-      FILE_NAME: vars.name,
-      FILE_STEM: vars.stem,
-      FILE_EXT: vars.ext,
-      WORD_LIMIT: String(options.wordLimit),
-      CURRENT_WORD_COUNT: String(beforeCount),
-      ATTEMPT: String(attempt),
-      MAX_ATTEMPTS: String(options.maxAttempts),
-      TEST_CMD: options.testCommand,
-      TEST_EXIT_CODE: lastTestExitCode,
-      TEST_OUTPUT: lastTestOutput
+    const prompt = buildWordLimitPrompt({
+      filePath: candidate.filePath,
+      cwd: options.cwd,
+      options,
+      currentWordCount: beforeCount,
+      attempt,
+      testExitCode: lastTestExitCode,
+      testOutput: lastTestOutput
     });
 
     process.stdout.write(
@@ -154,12 +106,7 @@ export async function processCandidate(
       filePath: candidate.filePath,
       prompt,
       dryRun: false,
-      extraVars: {
-        word_count: String(beforeCount),
-        word_limit: String(options.wordLimit),
-        attempt: String(attempt),
-        max_attempts: String(options.maxAttempts)
-      }
+      extraVars: buildWordLimitExtraVars(beforeCount, options, attempt)
     });
 
     if (agentExitCode !== 0) {
@@ -177,76 +124,25 @@ export async function processCandidate(
 
     let allowedRelPaths: string[] | null = null;
     if (scopeGuard !== null) {
-      allowedRelPaths = await buildScopeAllowlistForAttempt(scopeGuard, {
-        cwd: options.cwd,
+      const scopeValidation = await validateScopeChanges({
+        scopeGuard,
+        options,
         targetFilePath: candidate.filePath,
-        extensions: options.extensions,
-        allowAdditionalFiles: options.scopeAllowAdditionalFiles,
-        maxAdditionalFiles: options.scopeMaxAdditionalFiles
+        relPath,
+        targetRelPath,
+        siblingScopeBaseline
       });
-      if (allowedRelPaths === null) {
-        process.stderr.write(
-          "[warn] git scope check failed; preserving existing behavior for this attempt\n"
-        );
-      } else {
-        const unauthorized = await detectUnauthorizedGitChanges(
+      allowedRelPaths = scopeValidation.allowedRelPaths;
+      if (scopeValidation.violation !== null) {
+        lastTestExitCode = scopeValidation.violation.exitCode;
+        lastTestOutput = scopeValidation.violation.output;
+        await rollbackAttemptChanges(
           scopeGuard,
-          allowedRelPaths
+          attemptScopeSnapshot,
+          candidate.filePath,
+          beforeContent
         );
-        if (unauthorized === null) {
-          process.stderr.write(
-            "[warn] git scope check failed; preserving existing behavior for this attempt\n"
-          );
-        } else if (unauthorized.length > 0) {
-          process.stderr.write(
-            `[warn] scope violation: AI changed files outside target (${relPath}); restoring\n`
-          );
-          for (const unauthorizedPath of unauthorized) {
-            process.stderr.write(`  unauthorized: ${unauthorizedPath}\n`);
-          }
-          lastTestExitCode = "scope-violation";
-          lastTestOutput = ["Unauthorized file changes were reverted:", ...unauthorized].join(
-            "\n"
-          );
-          await rollbackAttemptChanges(
-            scopeGuard,
-            attemptScopeSnapshot,
-            candidate.filePath,
-            beforeContent
-          );
-          continue;
-        } else if (siblingScopeBaseline !== null) {
-          const lineLossViolation = await detectNonTargetLineLossViolation(
-            options,
-            allowedRelPaths,
-            targetRelPath,
-            siblingScopeBaseline
-          );
-          if (lineLossViolation !== null) {
-            process.stderr.write(
-              `[warn] scope line-loss violation: non-target files lost ${lineLossViolation.totalLineLoss} line(s) (max ${lineLossViolation.maxAllowed}); restoring\n`
-            );
-            for (const loss of lineLossViolation.perFileLosses) {
-              process.stderr.write(
-                `  non-target line loss: ${loss.relPath} (-${loss.lineLoss})\n`
-              );
-            }
-            lastTestExitCode = "scope-line-loss";
-            lastTestOutput = [
-              `Non-target files exceeded line-loss budget (${lineLossViolation.totalLineLoss} > ${lineLossViolation.maxAllowed}).`,
-              ...lineLossViolation.perFileLosses.map(
-                (loss) => `${loss.relPath}:-${loss.lineLoss}`
-              )
-            ].join("\n");
-            await rollbackAttemptChanges(
-              scopeGuard,
-              attemptScopeSnapshot,
-              candidate.filePath,
-              beforeContent
-            );
-            continue;
-          }
-        }
+        continue;
       }
     }
 
@@ -304,97 +200,21 @@ export async function processCandidate(
     bestKnownGoodContent = afterContent;
 
     if (afterCount <= options.wordLimit) {
-      if (options.autoCommitPerFile && fileWasEdited) {
-        if (scopeGuard === null || attemptScopeSnapshot === null) {
-          process.stderr.write(
-            `[warn] auto-commit requires git snapshot data; restoring ${relPath}\n`
-          );
-          await rollbackAttemptChanges(
-            scopeGuard,
-            attemptScopeSnapshot,
-            candidate.filePath,
-            beforeContent
-          );
-          return false;
-        }
-
-        const changedSinceSnapshot = await detectGitChangesSinceSnapshot(
-          scopeGuard,
-          attemptScopeSnapshot
-        );
-        if (changedSinceSnapshot === null) {
-          process.stderr.write(
-            `[warn] auto-commit failed to detect changed paths; restoring ${relPath}\n`
-          );
-          await rollbackAttemptChanges(
-            scopeGuard,
-            attemptScopeSnapshot,
-            candidate.filePath,
-            beforeContent
-          );
-          return false;
-        }
-
-        const allowedSet = new Set(
-          (allowedRelPaths ?? [targetRelPath]).map((value) => normalizeRelPath(value))
-        );
-        const commitPaths = changedSinceSnapshot
-          .map((value) => normalizeRelPath(value))
-          .filter((value) => allowedSet.has(value));
-        const unexpectedChangedPaths = changedSinceSnapshot.filter(
-          (value) => !allowedSet.has(normalizeRelPath(value))
-        );
-
-        if (unexpectedChangedPaths.length > 0) {
-          process.stderr.write(
-            `[warn] auto-commit saw out-of-scope paths; restoring ${relPath}\n`
-          );
-          for (const unexpectedPath of unexpectedChangedPaths) {
-            process.stderr.write(`  unexpected: ${unexpectedPath}\n`);
-          }
-          await rollbackAttemptChanges(
-            scopeGuard,
-            attemptScopeSnapshot,
-            candidate.filePath,
-            beforeContent
-          );
-          return false;
-        }
-
-        if (commitPaths.length === 0) {
-          process.stderr.write(
-            `[warn] auto-commit found no stageable paths for ${relPath}; restoring attempt\n`
-          );
-          await rollbackAttemptChanges(
-            scopeGuard,
-            attemptScopeSnapshot,
-            candidate.filePath,
-            beforeContent
-          );
-          return false;
-        }
-
-        const commitMessage = `refactor(word-limit): ${relPath} ${beforeCount}->${afterCount}`;
-        const commitResult = await commitGitPaths(options.cwd, commitPaths, commitMessage);
-        if (commitResult.exitCode !== 0) {
-          process.stderr.write(
-            `[warn] auto-commit failed for ${relPath}; restoring attempt\n`
-          );
-          if (commitResult.stdout.trim()) {
-            process.stderr.write(`${commitResult.stdout.trim()}\n`);
-          }
-          if (commitResult.stderr.trim()) {
-            process.stderr.write(`${commitResult.stderr.trim()}\n`);
-          }
-          await rollbackAttemptChanges(
-            scopeGuard,
-            attemptScopeSnapshot,
-            candidate.filePath,
-            beforeContent
-          );
-          return false;
-        }
-        process.stdout.write(`[commit] ${commitMessage}\n`);
+      const autoCommitOk = await maybeAutoCommitAttempt({
+        options,
+        scopeGuard,
+        attemptScopeSnapshot,
+        targetFilePath: candidate.filePath,
+        beforeContent,
+        relPath,
+        beforeCount,
+        afterCount,
+        allowedRelPaths,
+        targetRelPath,
+        fileWasEdited
+      });
+      if (!autoCommitOk) {
+        return false;
       }
 
       process.stdout.write(`[ok] ${relPath} reduced to ${afterCount} words\n`);

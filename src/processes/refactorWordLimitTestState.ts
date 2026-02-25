@@ -1,3 +1,10 @@
+/**
+ * Intent: Guard test files during refactor loops so non-test edits do not persist test drift.
+ * Purpose: Snapshot test files, detect added/removed/modified drift, restore baseline files, and report drift details.
+ * Mappings: testFiles[] -> TestBaseline via createTestBaseline; RefactorOptions + TestBaseline -> TestDrift via detectTestDrift.
+ * Mappings: TestBaseline + TestDrift -> restored on-disk tests via restoreTestsToBaseline; drift -> stderr output via printDriftDetails.
+ * Side effects: Reads/writes/removes files with node:fs, creates parent directories, and writes warnings to process.stderr.
+ */
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { discoverFilesWithReport } from "../discover";

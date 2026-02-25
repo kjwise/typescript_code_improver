@@ -1,3 +1,10 @@
+/**
+ * Intent: Centralize shared path filters used to recognize test-related relative paths.
+ * Purpose: Normalize separators and classify a relative path as likely test code.
+ * Mappings: `filePath` -> `normalizeRelPath(filePath)`; `relPath` -> test-likelihood boolean via `isLikelyTestRelPath`.
+ * Mappings: Depends on `node:path` (`path.sep`, `path.posix.basename`) and local test regex constants.
+ * Side effects: none.
+ */
 import path from "node:path";
 
 export function normalizeRelPath(filePath: string): string {

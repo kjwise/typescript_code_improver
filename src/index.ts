@@ -1,8 +1,8 @@
 /**
  * Intent: Provide the CLI entrypoint for running the per-file TypeScript improvement loop.
- * Purpose: Resolve repository cwd, parse CLI/env options, discover target files, and execute `runPerFile`.
- * Mappings: `process.argv` + `process.env` -> `parseCli` options -> `discoverFilesWithReport` inputs -> `runPerFile` summary.
- * Side effects: May call `process.chdir`, writes status/failure output to stdout/stderr, and sets process exit state.
+ * Purpose: Resolve repo cwd, parse CLI/env options, discover runnable files, and run the per-file executor.
+ * Mappings: `process.argv` + `process.env` -> `parseCli` -> `discoverFilesWithReport` (`runnableFiles`, `skippedTestFiles`) -> `runPerFile` summary.
+ * Side effects: Reads env, may call `process.chdir`, writes status/failure logs to stdout/stderr, and sets exit state.
  */
 import path from "node:path";
 import { parseCli, printHelp } from "./cli";

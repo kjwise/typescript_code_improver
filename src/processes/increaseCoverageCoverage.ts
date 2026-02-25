@@ -1,3 +1,10 @@
+/**
+ * Intent: Support the increase-coverage loop with a normalized snapshot of line coverage by file.
+ * Purpose: Exposes `runCoverageSnapshot`, `readCoverageSnapshot`, and `getCoveragePctForFile` around Istanbul summary parsing.
+ * Mappings: `IncreaseCoverageOptions` -> `CoverageRunResult`; `coverage-summary.json` entries -> `CoverageSnapshot.linesPctByRelPath`.
+ * Mappings: Depends on `runShellCommandCapture`, `normalizeRelPath`, and `fs.readFile` for execution, path normalization, and loading data.
+ * Side effects: Executes a shell coverage command and reads the configured coverage summary file from disk.
+ */
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { normalizeRelPath, runShellCommandCapture } from "./shared";

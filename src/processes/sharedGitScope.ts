@@ -1,3 +1,10 @@
+/**
+ * Intent: Keep iterative per-file runs scoped to authorized Git paths.
+ * Purpose: Capture baseline/current Git change sets and provide helpers to detect, restore, snapshot, and commit scoped changes.
+ * Mappings: `cwd` + Git porcelain output -> normalized `Set<string>`/`string[]` path scopes via `normalizeRelPath`; attempt options -> scoped allowlist using `isLikelyTestRelPath`.
+ * Mappings: Key deps are `runCommandCapture` (through `runGitCommandSilent`), `node:path`, and `./sharedPathFilters`.
+ * Side effects: Executes `git` subcommands (`status`, `restore`, `clean`, `add`, `commit`) that read and may modify the repository worktree/index.
+ */
 import path from "node:path";
 import { isLikelyTestRelPath, normalizeRelPath } from "./sharedPathFilters";
 import { runCommandCapture } from "./sharedProcessExecution";

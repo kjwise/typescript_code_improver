@@ -1,13 +1,17 @@
+/**
+ * Intent: Orchestrate per-file coverage-improvement attempts for a single candidate.
+ * Purpose: Runs an AI edit loop and accepts only test-scoped changes that raise file coverage toward target thresholds.
+ * Mappings: (`CoverageCandidate`, `IncreaseCoverageOptions`, `GitScopeGuard|null`) -> `Promise<boolean>` via `processCoverageCandidate`.
+ * Mappings: Uses `runAgentCommand`/`buildCoveragePrompt`, `runCoverageSnapshot`/`getCoveragePctForFile`, and git snapshot helpers from `./shared`.
+ * Side effects: Writes progress/warnings to stdout/stderr, executes external commands, and may rollback git-scoped changes.
+ */
 import path from "node:path";
-import { buildTemplateVars } from "../template";
 import {
   captureGitChangeSnapshot,
   detectGitChangesSinceSnapshot,
   GitScopeGuard,
   isLikelyTestRelPath,
   normalizeRelPath,
-  renderPromptTemplate,
-  restoreGitChangesSinceSnapshot,
   runAgentCommand
 } from "./shared";
 import {
@@ -15,36 +19,16 @@ import {
   runCoverageSnapshot
 } from "./increaseCoverageCoverage";
 import {
+  buildCoverageExtraVars,
+  buildCoveragePrompt,
+  formatPct,
+  rollbackAttempt,
+  toFeedbackSummary
+} from "./increaseCoverageCandidateHelpers";
+import {
   CoverageCandidate,
   IncreaseCoverageOptions
 } from "./increaseCoverageTypes";
-
-function formatPct(value: number): string {
-  return value.toFixed(2);
-}
-
-function toFeedbackSummary(
-  previousCoverage: number,
-  nextCoverage: number,
-  minDelta: number
-): string {
-  return [
-    `Previous lines coverage: ${formatPct(previousCoverage)}%`,
-    `Current lines coverage: ${formatPct(nextCoverage)}%`,
-    `Required minimum increase: ${formatPct(minDelta)}%`
-  ].join("\n");
-}
-
-async function rollbackAttempt(
-  scopeGuard: GitScopeGuard | null,
-  snapshot: Set<string> | null
-): Promise<boolean> {
-  if (scopeGuard === null || snapshot === null) {
-    return false;
-  }
-  const restored = await restoreGitChangesSinceSnapshot(scopeGuard, snapshot);
-  return restored !== null;
-}
 
 export async function processCoverageCandidate(
   candidate: CoverageCandidate,
@@ -57,23 +41,14 @@ export async function processCoverageCandidate(
   let lastCoverageOutput = "";
 
   if (options.dryRun) {
-    const vars = buildTemplateVars(candidate.filePath, options.cwd);
-    const prompt = renderPromptTemplate(options.promptTemplate, {
-      FILE_PATH: vars.path,
-      FILE_RELPATH: vars.relpath,
-      FILE_DIR: vars.dir,
-      FILE_NAME: vars.name,
-      FILE_STEM: vars.stem,
-      FILE_EXT: vars.ext,
-      ATTEMPT: "1",
-      MAX_ATTEMPTS: String(options.maxAttempts),
-      COVERAGE_CMD: options.coverageCommand,
-      COVERAGE_SUMMARY_FILE: options.coverageSummaryFile,
-      CURRENT_COVERAGE_PCT: formatPct(currentCoverage),
-      TARGET_COVERAGE_PCT: formatPct(options.coverageTargetPct),
-      MIN_COVERAGE_DELTA: formatPct(options.minCoverageDelta),
-      COVERAGE_EXIT_CODE: "",
-      COVERAGE_OUTPUT: ""
+    const prompt = buildCoveragePrompt({
+      filePath: candidate.filePath,
+      cwd: options.cwd,
+      options,
+      attempt: 1,
+      currentCoverage,
+      coverageExitCode: "",
+      coverageOutput: ""
     });
 
     process.stdout.write(
@@ -85,13 +60,7 @@ export async function processCoverageCandidate(
       filePath: candidate.filePath,
       prompt,
       dryRun: true,
-      extraVars: {
-        current_coverage_pct: formatPct(currentCoverage),
-        target_coverage_pct: formatPct(options.coverageTargetPct),
-        min_coverage_delta: formatPct(options.minCoverageDelta),
-        attempt: "1",
-        max_attempts: String(options.maxAttempts)
-      }
+      extraVars: buildCoverageExtraVars(currentCoverage, options, 1)
     });
     return true;
   }
@@ -113,23 +82,14 @@ export async function processCoverageCandidate(
       return false;
     }
 
-    const vars = buildTemplateVars(candidate.filePath, options.cwd);
-    const prompt = renderPromptTemplate(options.promptTemplate, {
-      FILE_PATH: vars.path,
-      FILE_RELPATH: vars.relpath,
-      FILE_DIR: vars.dir,
-      FILE_NAME: vars.name,
-      FILE_STEM: vars.stem,
-      FILE_EXT: vars.ext,
-      ATTEMPT: String(attempt),
-      MAX_ATTEMPTS: String(options.maxAttempts),
-      COVERAGE_CMD: options.coverageCommand,
-      COVERAGE_SUMMARY_FILE: options.coverageSummaryFile,
-      CURRENT_COVERAGE_PCT: formatPct(currentCoverage),
-      TARGET_COVERAGE_PCT: formatPct(options.coverageTargetPct),
-      MIN_COVERAGE_DELTA: formatPct(options.minCoverageDelta),
-      COVERAGE_EXIT_CODE: lastCoverageExitCode,
-      COVERAGE_OUTPUT: lastCoverageOutput
+    const prompt = buildCoveragePrompt({
+      filePath: candidate.filePath,
+      cwd: options.cwd,
+      options,
+      attempt,
+      currentCoverage,
+      coverageExitCode: lastCoverageExitCode,
+      coverageOutput: lastCoverageOutput
     });
 
     process.stdout.write(
@@ -142,13 +102,7 @@ export async function processCoverageCandidate(
       filePath: candidate.filePath,
       prompt,
       dryRun: false,
-      extraVars: {
-        current_coverage_pct: formatPct(currentCoverage),
-        target_coverage_pct: formatPct(options.coverageTargetPct),
-        min_coverage_delta: formatPct(options.minCoverageDelta),
-        attempt: String(attempt),
-        max_attempts: String(options.maxAttempts)
-      }
+      extraVars: buildCoverageExtraVars(currentCoverage, options, attempt)
     });
     if (agentExitCode !== 0) {
       process.stderr.write(`[warn] AI command failed with exit code ${agentExitCode}\n`);

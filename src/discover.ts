@@ -1,8 +1,8 @@
 /**
- * Intent: Provide deterministic file discovery for runnable code selection.
- * Purpose: Walk configured targets, filter by extension and test rules, and return deduped file lists.
- * Mappings: `DiscoverOptions` -> `discoverFilesWithReport` => `{ runnableFiles, skippedTestFiles }`; `discoverFiles` => `runnableFiles`; deps: `node:fs`, `node:path`, `process.stderr`.
- * Side effects: Reads filesystem entries and metadata; emits missing-target warnings to stderr.
+ * Intent: Discover runnable source files from user-provided targets for downstream processing.
+ * Purpose: Resolve `DiscoverOptions.targets`, recurse directories, and filter by extension, ignore names, and test-detection rules.
+ * Mappings: `DiscoverOptions` -> `discoverFilesWithReport` (`runnableFiles`, `skippedTestFiles`) and `discoverFiles` (`runnableFiles` only); deps: `node:fs`, `node:path`, `process.stderr`.
+ * Side effects: Reads filesystem state via `fs.stat`/`fs.readdir`; writes missing-target warnings to stderr.
  */
 import { promises as fs } from "node:fs";
 import path from "node:path";

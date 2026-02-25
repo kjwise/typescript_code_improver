@@ -1,3 +1,9 @@
+/**
+ * Intent: Centralize shared process-layer helpers and re-exports for CLI loops.
+ * Purpose: Provide common parsing, traversal, prompt-template, repo-root, and word-count utilities plus barrel exports from sharedGitScope/sharedProcessExecution/sharedPathFilters.
+ * Mappings: env (TARGETS/EXT/IGNORE/REPO_ROOT/PROMPT_BASE_FILE) + paths/templates -> TraversalOptions/repo cwd/rendered prompt/word counts; imports from ./sharedGitScope and ./sharedProcessExecution expose git-scope and command-runner APIs.
+ * Side effects: Reads filesystem metadata/content via node:fs (readFile, stat) to resolve git roots, prompt templates, and file text; no network I/O.
+ */
 import { promises as fs } from "node:fs";
 import path from "node:path";
 

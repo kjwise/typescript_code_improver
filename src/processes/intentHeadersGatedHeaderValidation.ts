@@ -1,3 +1,9 @@
+/**
+ * Intent: Validate that candidate files contain the required intent-header labels in their preamble.
+ * Purpose: Export `validateIntentHeader` to parse top-of-file comments and enforce required labels plus concise header length.
+ * Mappings: `content` text -> `collectPreamble(...)` -> `string[]` validation errors (`[]` when valid); key deps: `DIRECTIVE_LINE`, `collectPreamble`.
+ * Side effects: none.
+ */
 const DIRECTIVE_LINE = /^['"]use (client|server|strict)['"];?\s*$/i;
 
 function collectPreamble(content: string): string {

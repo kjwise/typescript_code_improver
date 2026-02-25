@@ -1,3 +1,9 @@
+/**
+ * Intent: Centralize construction of `RefactorOptions` for the refactor-word-limit process.
+ * Purpose: Resolve repo/traversal context and normalize environment configuration in `loadOptions`.
+ * Mappings: `NodeJS.ProcessEnv` -> `RefactorOptions` via `resolveRepoCwd`, `resolveTraversalOptions`, and `loadPromptTemplateFromFile`.
+ * Side effects: May call `process.chdir(repoCwd)` and reads a prompt template file from disk.
+ */
 import path from "node:path";
 import {
   getToolRoot,

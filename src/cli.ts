@@ -1,8 +1,8 @@
 /**
- * Intent: Centralize CLI option parsing and help text for the tool's entrypoint flow.
- * Purpose: Build validated `CliOptions` from flags/environment and print usage guidance.
- * Mappings: `argv` + `NodeJS.ProcessEnv` -> `CliOptions` (`parseCli`); `printHelp()` -> `process.stdout`.
- * Side effects: Reads environment variables from `env` and writes help output via `process.stdout.write`.
+ * Intent: Define the CLI contract used by the tool's startup/entrypoint flow.
+ * Purpose: Parse flags and environment into validated `CliOptions`, and print usage text.
+ * Mappings: `argv` + `env` -> `CliOptions` (`parseCli` via `splitList`, `parseBoolean`, `parsePositiveInt`); `printHelp()` -> newline-joined usage lines on stdout.
+ * Side effects: Reads `TARGETS`/`EXT`/`AI_CMD` and related keys from `NodeJS.ProcessEnv`, writes with `process.stdout.write`, and throws on invalid args.
  */
 export interface CliOptions {
   targets: string[];

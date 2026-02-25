@@ -1,3 +1,9 @@
+/*
+ * Intent: Orchestrate per-file coverage-increase runs for production sources in the current repo.
+ * Purpose: Load increase-coverage options, discover runnable files, compute baselines, and process low-coverage candidates in order.
+ * Mappings: process.env + discovered files -> filtered CoverageCandidate[] -> processCoverageCandidate(...) outcomes; deps: discoverFilesWithReport, runCoverageSnapshot/getCoveragePctForFile, processCoverageCandidate.
+ * Side effects: Writes progress/fatal logs to stdout/stderr, executes configured coverage command, interacts with git scope guard state, and sets process exit status.
+ */
 import path from "node:path";
 import { discoverFilesWithReport } from "../discover";
 import {

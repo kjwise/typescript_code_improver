@@ -1,3 +1,11 @@
+/**
+ * Intent: Centralize shared type contracts for the per-file word-limit refactor loop.
+ * Purpose: Define stable option and result shapes consumed across refactorWordLimit process modules.
+ * Mappings: RefactorOptions -> run configuration; TestBaseline/TestDrift -> test state deltas;
+ * Mappings: CandidateFile/NonTargetLineLossViolation -> candidate ranking and scope-guard reporting.
+ * Mappings: Depends on PreRefactorDeadCodeMode from ./refactorWordLimitDeadCode.
+ * Side effects: none.
+ */
 import { PreRefactorDeadCodeMode } from "./refactorWordLimitDeadCode";
 
 export interface RefactorOptions {

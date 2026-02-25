@@ -1,3 +1,9 @@
+/**
+ * Intent: centralize environment-driven setup for the intent-headers gated loop.
+ * Purpose: build a fully resolved `IntentHeadersGatedOptions` object for process startup.
+ * Mappings: `env` -> repo/traversal/prompt/test settings via `resolveRepoCwd`, `resolveTraversalOptions`, and `loadPromptTemplateFromFile`.
+ * Side effects: may call `process.chdir(repoCwd)` and reads a prompt template file from disk.
+ */
 import path from "node:path";
 import {
   getToolRoot,
