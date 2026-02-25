@@ -1,3 +1,10 @@
+/**
+ * Intent: Run the per-file "intent header" agent step for the file selected by `AI_FILE_PATH`.
+ * Purpose: Resolve repo cwd, build prompt vars, render the intent prompt template, and invoke the agent command once.
+ * Mappings: `AI_FILE_PATH` + `INTENT_PROMPT_FILE`/`PROCESS_DRY_RUN`/`AI_AGENT_CMD` -> rendered prompt -> `runAgentCommand` exit code; deps: `buildTemplateVars`, `loadPromptTemplateFromFile`, `runAgentCommand`.
+ * Side effects: may change cwd (`process.chdir`), reads prompt template from disk, runs an external command, writes `[intent]`/`[fatal]` logs, and may call `process.exit(...)`.
+ */
+
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { buildTemplateVars } from "../template";

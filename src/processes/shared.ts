@@ -1,3 +1,9 @@
+/**
+ * Intent: Centralize shared process helpers used by ts_code_improver workflows.
+ * Purpose: Parse env/traversal options, resolve repo paths/templates, guard git scope, and run shell/agent commands.
+ * Mappings: process/env + file/template inputs -> TraversalOptions, rendered prompt/commands, git change sets, and exit/output data; depends on node:child_process, node:fs, and ../template.
+ * Side effects: Reads files and git state, spawns git/shell subprocesses, and writes subprocess or dry-run output to stdout/stderr.
+ */
 import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";

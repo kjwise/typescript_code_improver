@@ -1,3 +1,9 @@
+/*
+ * Intent: Run a guarded per-file loop that adds or fixes intent headers in production code.
+ * Purpose: Coordinates discovery, prompt rendering, AI edits, header validation, and retry/test gating in `main`.
+ * Mappings: `process.env` + discovered file paths -> validated file edits; key dependencies: `discoverFilesWithReport`, `runAgentCommand`, `runShellCommandCapture`.
+ * Side effects: Reads/writes repository files, may change `process.cwd()`, executes shell/agent commands, and logs to stdout/stderr.
+ */
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { discoverFilesWithReport } from "../discover";

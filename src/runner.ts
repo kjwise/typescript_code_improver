@@ -1,3 +1,9 @@
+/**
+ * Intent: Execute a templated shell command across a file set with bounded parallelism.
+ * Purpose: Provide `runPerFile` to coordinate per-file command rendering, execution, and summary reporting.
+ * Mappings: `files[]` + `RunOptions` -> `RunSummary`; `commandTemplate` + `buildTemplateVars`/`renderCommandTemplate` -> shell command; `buildProcessEnv` -> child env.
+ * Side effects: Spawns shell processes via `node:child_process`, writes progress/errors to stdout/stderr, and reads process environment.
+ */
 import { spawn } from "node:child_process";
 import path from "node:path";
 import {

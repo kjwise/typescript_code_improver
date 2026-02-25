@@ -1,3 +1,9 @@
+/**
+ * Intent: centralize token/template expansion for file-scoped automation inputs.
+ * Purpose: derives `TemplateVars`, renders `{token}` placeholders, and builds env overlays for spawned processes.
+ * Mappings: `buildTemplateVars(filePath,cwd)` -> `TemplateVars`; `renderTemplate`/`renderCommandTemplate` map template+values -> rendered string; `buildProcessEnv` maps `ProcessEnv+TemplateVars` -> augmented `ProcessEnv`; key dependencies are `node:path` (`parse`, `relative`) and internal `shellEscape`.
+ * Side effects: none (pure string/object transformations only).
+ */
 import path from "node:path";
 
 export interface TemplateVars {

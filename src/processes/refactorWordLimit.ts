@@ -1,3 +1,9 @@
+/**
+ * Intent: Run a bounded AI refactor loop that shrinks oversized production files safely.
+ * Purpose: Finds non-test files over `WORD_LIMIT` and retries `runAgentCommand` edits until each file passes tests or reaches `REF_MAX_ATTEMPTS`.
+ * Mappings: `process.env` + `discoverFilesWithReport(...)` results -> updated source files + `process.exitCode`; key deps: `discoverFilesWithReport`, `buildTemplateVars`, `runAgentCommand`, and git scope helpers in `./shared`.
+ * Side effects: Changes process cwd, reads/writes repo files, runs shell/test commands, invokes an AI command, and logs to stdout/stderr.
+ */
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { discoverFilesWithReport } from "../discover";
