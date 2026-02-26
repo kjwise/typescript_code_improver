@@ -18,6 +18,8 @@ Global constraints:
 2. Do not modify production source files, config, build scripts, or CI files.
 3. Keep runtime behavior unchanged; improve tests only.
 4. Keep edits deterministic, minimal, and maintainable.
+5. Do not run test/coverage/build/lint commands; the deterministic validator loop runs `COVERAGE_CMD`.
+6. Do not spend effort auditing build/tooling config; focus on editing tests for this target file.
 
 Task (ExecPlan):
 1. Identify the target file's uncovered branches/paths and existing tests that should exercise them.
@@ -27,9 +29,9 @@ Task (ExecPlan):
 5. Ensure tests remain readable and aligned with project conventions.
 6. Save edits.
 
-Feedback from previous attempt (if any):
+Coverage feedback context:
 - last coverage exit code: {{COVERAGE_EXIT_CODE}}
-- last coverage output (may be truncated):
+- last coverage output (attempt 1 includes baseline coverage-report excerpt; later attempts include previous validator feedback, may be truncated):
 {{COVERAGE_OUTPUT}}
 
 Output requirements:

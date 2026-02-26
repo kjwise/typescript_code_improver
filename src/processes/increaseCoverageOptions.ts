@@ -18,7 +18,7 @@ import {
 import { IncreaseCoverageOptions } from "./increaseCoverageTypes";
 
 const DEFAULT_PROMPT_FILE = "prompts/increase-coverage.md";
-const DEFAULT_COVERAGE_CMD = "make test";
+const DEFAULT_COVERAGE_CMD = "node --test --experimental-test-coverage tests/*.test.js";
 const DEFAULT_COVERAGE_SUMMARY_FILE = "coverage/coverage-summary.json";
 const DEFAULT_MAX_ATTEMPTS = 4;
 const DEFAULT_COVERAGE_TARGET_PCT = 80;

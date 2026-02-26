@@ -31,7 +31,7 @@ TEST_CMD ?= make test
 REFACTOR_PROMPT_FILE ?= $(TOOL_ROOT)/prompts/refactor-word-limit.md
 TEST_OUTPUT_LIMIT_CHARS ?= 20000
 
-COVERAGE_CMD ?= make test
+COVERAGE_CMD ?= node --test --experimental-test-coverage tests/*.test.js
 COVERAGE_SUMMARY_FILE ?= coverage/coverage-summary.json
 COV_MAX_ATTEMPTS ?= 4
 COVERAGE_TARGET_PCT ?= 80

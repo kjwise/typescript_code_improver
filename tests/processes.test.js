@@ -795,6 +795,62 @@ test("increase coverage flow fails when no production files are discovered", asy
   }
 });
 
+test("increase coverage flow fails fast when summary has no per-file entries", async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tsci-coverage-no-per-file-"));
+  const cleanup = async () => {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  };
+
+  try {
+    const mainFile = path.join(tempDir, "src/main.ts");
+    const testFile = path.join(tempDir, "src/main.test.ts");
+    const testOriginal = "// baseline\n";
+    await writeFile(mainFile, "export const main = 1;\n");
+    await writeFile(testFile, testOriginal);
+
+    assert.equal(runCommand("git", ["init"], tempDir).status, 0);
+    assert.equal(
+      runCommand("git", ["config", "user.email", "tester@example.com"], tempDir).status,
+      0
+    );
+    assert.equal(runCommand("git", ["config", "user.name", "tester"], tempDir).status, 0);
+    assert.equal(runCommand("git", ["add", "."], tempDir).status, 0);
+    assert.equal(runCommand("git", ["commit", "-m", "init"], tempDir).status, 0);
+
+    const result = runNodeScript(
+      COVERAGE_SCRIPT,
+      {
+        REPO_ROOT: tempDir,
+        TARGETS: "src",
+        EXT: ".ts",
+        IGNORE: "node_modules,dist,.git",
+        FAIL_FAST: "1",
+        COV_MAX_ATTEMPTS: "1",
+        COVERAGE_CMD: `${NODE_BIN} -e "const fs=require('fs');const p=require('path');const summary={total:{lines:{pct:80}}};fs.mkdirSync(p.join(process.cwd(),'coverage'),{recursive:true});fs.writeFileSync(p.join(process.cwd(),'coverage','coverage-summary.json'),JSON.stringify(summary));process.exit(0)"`,
+        COVERAGE_SUMMARY_FILE: "coverage/coverage-summary.json",
+        COVERAGE_TARGET_PCT: "80",
+        COVERAGE_MIN_DELTA: "0.1",
+        COV_SCOPE_MAX_TEST_FILES: "3",
+        COVERAGE_OUTPUT_LIMIT_CHARS: "20000",
+        PROCESS_DRY_RUN: "0",
+        ENFORCE_SCOPE: "1",
+        COVERAGE_PROMPT_FILE: path.join(TOOL_ROOT, "prompts/increase-coverage.md"),
+        AI_AGENT_CMD: `${NODE_BIN} -e "const fs=require('fs');const p=require('path');fs.writeFileSync(p.join(process.cwd(),'src','main.test.ts'),'// SHOULD_NOT_RUN\\n');process.exit(0)"`
+      },
+      TOOL_ROOT
+    );
+
+    assert.notEqual(result.status, 0);
+    assert.match(
+      result.stderr,
+      /coverage summary contains no per-file entries for selected targets/i
+    );
+    assert.equal(await fs.readFile(testFile, "utf8"), testOriginal);
+  } finally {
+    await cleanup();
+  }
+});
+
 test("increase coverage flow stops when baseline coverage command fails", async () => {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "tsci-coverage-baseline-fail-"));
   const cleanup = async () => {

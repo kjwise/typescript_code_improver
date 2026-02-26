@@ -111,7 +111,7 @@ These are also exposed as environment variables for each child process:
 - `TEST_CMD` default `make test`
 - `TEST_OUTPUT_LIMIT_CHARS` default `20000`
 - `REFACTOR_PROMPT_FILE` default `prompts/refactor-word-limit.md`
-- `COVERAGE_CMD` default `make test` (must emit coverage summary JSON)
+- `COVERAGE_CMD` default `node --test --experimental-test-coverage tests/*.test.js`
 - `COVERAGE_SUMMARY_FILE` default `coverage/coverage-summary.json`
 - `COV_MAX_ATTEMPTS` default `4`
 - `COVERAGE_TARGET_PCT` default `80`
@@ -230,7 +230,7 @@ Behavior:
 - Allows test-file edits plus explicit coverage artifacts (`COVERAGE_SUMMARY_FILE` and optional `COV_SCOPE_ALLOW_FILES`)
 - Rejects and rolls back attempts that touch no test files (artifact-only edits are not accepted)
 - Blocks and rolls back any out-of-allowlist edit attempt
-- Runs `COVERAGE_CMD` after each attempt and reads `COVERAGE_SUMMARY_FILE`
+- Runs `COVERAGE_CMD` after each attempt and reads `COVERAGE_SUMMARY_FILE` (or synthesizes one from Node coverage table output)
 - Stochastic edit prompts are constrained to file edits only; they must not run test/coverage commands (validator loop runs `COVERAGE_CMD`)
 - First attempt prompt receives baseline validator output as coverage context
 - Accepts an attempt only when target-file coverage increases by at least `COVERAGE_MIN_DELTA`

@@ -8,6 +8,7 @@ import path from "node:path";
 import { discoverFilesWithReport } from "../discover";
 import {
   CoverageSnapshot,
+  hasCoverageEntryForFile,
   getCoveragePctForFile,
   runCoverageSnapshot
 } from "./increaseCoverageCoverage";
@@ -65,28 +66,16 @@ function buildCoverageSnapshotExcerpt(
 }
 
 function buildBaselineCoverageFeedback(
-  rawOutput: string,
   snapshot: CoverageSnapshot,
   cwd: string,
   filePaths: string[],
   maxChars: number
 ): string {
-  const sections: string[] = [];
   const coverageExcerpt = buildCoverageSnapshotExcerpt(snapshot, cwd, filePaths);
-  if (coverageExcerpt.length > 0) {
-    sections.push(coverageExcerpt);
+  if (coverageExcerpt.length === 0) {
+    return "Baseline coverage report had no per-file line entries.";
   }
-
-  const normalizedOutput = rawOutput.trim();
-  if (normalizedOutput.length > 0) {
-    sections.push(`Coverage command output:\n${normalizedOutput}`);
-  }
-
-  if (sections.length === 0) {
-    return "";
-  }
-
-  return trimCoverageFeedbackForPrompt(sections.join("\n\n"), maxChars);
+  return trimCoverageFeedbackForPrompt(coverageExcerpt, maxChars);
 }
 
 async function main(): Promise<void> {
@@ -127,7 +116,12 @@ async function main(): Promise<void> {
   }
 
   let baselineCoverageByFile = new Map<string, number>();
+  const hasCoverageByFile = new Map<string, boolean>();
   let baselineFeedback = "";
+  for (const filePath of discovery.runnableFiles) {
+    hasCoverageByFile.set(filePath, true);
+  }
+
   if (!options.dryRun) {
     process.stdout.write(`[coverage] baseline: ${options.coverageCommand}\n`);
     const baselineCoverage = await runCoverageSnapshot(options);
@@ -140,18 +134,58 @@ async function main(): Promise<void> {
       return;
     }
     baselineFeedback = buildBaselineCoverageFeedback(
-      baselineCoverage.output,
       baselineCoverage.snapshot,
       options.cwd,
       discovery.runnableFiles,
       Math.min(4_000, options.coverageOutputLimitChars)
     );
 
+    let filesWithCoverageEntries = 0;
+    const missingCoverageRelPaths: string[] = [];
     for (const filePath of discovery.runnableFiles) {
+      const hasCoverage = hasCoverageEntryForFile(
+        baselineCoverage.snapshot,
+        options.cwd,
+        filePath
+      );
+      hasCoverageByFile.set(filePath, hasCoverage);
+      if (hasCoverage) {
+        filesWithCoverageEntries += 1;
+      } else {
+        missingCoverageRelPaths.push(path.relative(options.cwd, filePath) || filePath);
+      }
       baselineCoverageByFile.set(
         filePath,
-        getCoveragePctForFile(baselineCoverage.snapshot, options.cwd, filePath)
+        hasCoverage
+          ? getCoveragePctForFile(baselineCoverage.snapshot, options.cwd, filePath)
+          : 0
       );
+    }
+
+    if (filesWithCoverageEntries === 0) {
+      process.stderr.write(
+        "[fatal] coverage summary contains no per-file entries for selected targets; refusing to run stochastic edits\n"
+      );
+      process.stderr.write(
+        "[fatal] use COVERAGE_CMD/COVERAGE_SUMMARY_FILE that produce Istanbul json-summary entries per source file\n"
+      );
+      process.exitCode = 1;
+      return;
+    }
+
+    if (missingCoverageRelPaths.length > 0) {
+      const shown = missingCoverageRelPaths.slice(0, 10);
+      process.stderr.write(
+        `[warn] skipping ${missingCoverageRelPaths.length} file(s) missing per-file coverage entries\n`
+      );
+      for (const relPath of shown) {
+        process.stderr.write(`  - ${relPath}\n`);
+      }
+      if (missingCoverageRelPaths.length > shown.length) {
+        process.stderr.write(
+          `  - ... ${missingCoverageRelPaths.length - shown.length} more\n`
+        );
+      }
     }
   }
 
@@ -162,7 +196,11 @@ async function main(): Promise<void> {
       filePath,
       baselineCoveragePct: baselineCoverageByFile.get(filePath) ?? 0
     }))
-    .filter((candidate) => candidate.baselineCoveragePct < options.coverageTargetPct);
+    .filter(
+      (candidate) =>
+        (hasCoverageByFile.get(candidate.filePath) ?? true) &&
+        candidate.baselineCoveragePct < options.coverageTargetPct
+    );
 
   const opportunisticTargetByPath = new Map<string, number>();
   if (candidates.length === 0) {
@@ -173,6 +211,7 @@ async function main(): Promise<void> {
         filePath,
         baselineCoveragePct: baselineCoverageByFile.get(filePath) ?? 0
       }))
+      .filter((candidate) => hasCoverageByFile.get(candidate.filePath) ?? true)
       .filter(
         (candidate) =>
           candidate.baselineCoveragePct <=

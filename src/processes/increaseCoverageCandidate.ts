@@ -15,6 +15,7 @@ import {
   runAgentCommand
 } from "./shared";
 import {
+  hasCoverageEntryForFile,
   getCoveragePctForFile,
   runCoverageSnapshot
 } from "./increaseCoverageCoverage";
@@ -198,6 +199,19 @@ export async function processCoverageCandidate(
       continue;
     }
 
+    if (
+      !hasCoverageEntryForFile(coverageRun.snapshot, options.cwd, candidate.filePath)
+    ) {
+      process.stderr.write(
+        `[warn] coverage summary is missing ${relPath}; restoring attempt\n`
+      );
+      await rollbackAttempt(scopeGuard, attemptSnapshot);
+      lastCoverageExitCode = "coverage-missing-entry";
+      lastCoverageOutput =
+        `Coverage summary did not include ${relPath}. Ensure COVERAGE_SUMMARY_FILE contains per-file entries for this source.`;
+      continue;
+    }
+
     const nextCoverage = getCoveragePctForFile(
       coverageRun.snapshot,
       options.cwd,
@@ -218,9 +232,13 @@ export async function processCoverageCandidate(
       continue;
     }
 
+    const previousCoverage = currentCoverage;
     currentCoverage = nextCoverage;
     lastCoverageExitCode = "0";
-    lastCoverageOutput = coverageRun.output;
+    lastCoverageOutput = [
+      toFeedbackSummary(previousCoverage, currentCoverage, options.minCoverageDelta),
+      `Target lines coverage: ${formatPct(options.coverageTargetPct)}%`
+    ].join("\n");
     if (currentCoverage >= options.coverageTargetPct) {
       process.stdout.write(
         `[ok] ${relPath} coverage increased to ${formatPct(currentCoverage)}% (target ${formatPct(options.coverageTargetPct)}%)\n`

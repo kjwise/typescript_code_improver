@@ -45,7 +45,7 @@ help:
 	@echo "  TEST_CMD='make test'         Test command after each edited file"
 	@echo "  TEST_OUTPUT_LIMIT_CHARS=20000 Truncated test output passed to AI"
 	@echo "  REFACTOR_PROMPT_FILE=prompts/refactor-word-limit.md"
-	@echo "  COVERAGE_CMD='make test'     Coverage command (must emit summary JSON)"
+	@echo "  COVERAGE_CMD='node --test --experimental-test-coverage tests/*.test.js' Coverage command"
 	@echo "  COVERAGE_SUMMARY_FILE=coverage/coverage-summary.json"
 	@echo "  COV_MAX_ATTEMPTS=4           Max AI attempts per target file (coverage loop)"
 	@echo "  COVERAGE_TARGET_PCT=80       Required target line coverage percent"
